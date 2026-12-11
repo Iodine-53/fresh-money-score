@@ -43,7 +43,8 @@ export function formatWindow(hours: number): string {
     const minutes = Math.max(1, Math.round(hours * 60));
     return `${minutes} min`;
   }
-  if (hours < 48) return `${hours.toFixed(hours < 10 ? 1 : 0)}h`;
+  if (hours < 48)
+    return Number.isInteger(hours) ? `${hours}h` : `${hours.toFixed(1)}h`;
   return `${Math.round(hours / 24)}d`;
 }
 

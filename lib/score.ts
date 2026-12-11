@@ -55,6 +55,8 @@ export interface ScoreResult {
   /** Honest interval around the score (see buildScore). Null when the score is withheld. */
   scoreRange: [number, number] | null;
   smartMoney: SmartMoney | null;
+  /** The window the caller asked for, in hours. Null for Live (no fixed window). The card uses it to show how much of the selected range the read actually covers. */
+  requestedHours: number | null;
 }
 
 export type SmartMoneyLabel = "accumulating" | "exiting" | "even";
@@ -182,6 +184,10 @@ export interface PeopleCheck {
   underwaterHoldersPct: number | null;
   /** % of those holders' buy volume that is underwater. */
   underwaterVolumePct: number | null;
+  /** Buy volume of the net-buyer holders — the population the underwater read describes. */
+  holdersBuyVolumeUsd: number;
+  /** That volume as a % of all buy volume in the window. When it is small, the underwater read describes a thin slice of the buying. Null when there is no buy volume. */
+  holdersBuyVolumeSharePct: number | null;
   /** Volume-weighted average buy price of the underwater holders — the price the token must reach for them to break even. Null when nobody is underwater. */
   breakEvenWallUsd: number | null;
   /** Median minutes from a wallet's first buy to its first sell after it. Null when fewer than 3 wallets sold after buying. */
@@ -471,6 +477,12 @@ export function analyzePeople(
   let underwaterBuyVolume = 0;
   let wallCostSum = 0;
   let wallVolumeSum = 0;
+  // The coverage denominator: all buy volume in the window, so the card can
+  // say how much of the buying the underwater read actually describes.
+  const totalBuyVolumeUsd = sorted.reduce(
+    (sum, t) => (t.kind === "buy" ? sum + t.volumeUsd : sum),
+    0,
+  );
   if (priceUsd !== null && priceUsd > 0) {
     for (const agg of wallets.values()) {
       const net = agg.buyAmount - agg.sellAmount;
@@ -540,6 +552,9 @@ export function analyzePeople(
     holdersCount,
     underwaterHoldersPct,
     underwaterVolumePct,
+    holdersBuyVolumeUsd: holdersBuyVolume,
+    holdersBuyVolumeSharePct:
+      totalBuyVolumeUsd > 0 ? (holdersBuyVolume / totalBuyVolumeUsd) * 100 : null,
     breakEvenWallUsd,
     medianHoldMinutes,
     sellersPct,
@@ -640,6 +655,12 @@ export function buildScore(input: {
   activity: Map<string, number | null>;
   /** Current token price in USD, for the People Check's underwater read. Null when unknown. */
   priceUsd: number | null;
+  /**
+   * The window the caller asked for, in hours (0.5 / 1 / 24 for the range
+   * picker). Null for Live, which reads the 300 most recent trades with no
+   * fixed window. Drives the coverage read and the confidence drops below.
+   */
+  requestedHours: number | null;
 }): ScoreResult {
   const trades = [...input.trades].sort((a, b) => a.ts - b.ts);
   const stats = analyzeWindow(trades);
@@ -647,6 +668,14 @@ export function buildScore(input: {
   const windowStart = trades.length ? new Date(trades[0].ts).toISOString() : null;
   const windowEnd = trades.length ? new Date(trades[trades.length - 1].ts).toISOString() : null;
   const windowHours = trades.length ? (trades[trades.length - 1].ts - trades[0].ts) / 3_600_000 : 0;
+  // Coverage: how much of the requested window the read actually covers. A
+  // range fetch is capped at 1,000 trades, so a busy token's "24h" can be
+  // its last 1.35h; a quiet token's "24h" can be even less. Live has no
+  // requested window, so coverage is null there.
+  const windowCoverage =
+    input.requestedHours !== null && input.requestedHours > 0
+      ? Math.min(1, windowHours / input.requestedHours)
+      : null;
 
   // "New money" = buy volume from wallets trading this token for the first
   // time in the 29 days before the window. When the history check failed for
@@ -753,12 +782,23 @@ export function buildScore(input: {
   // Confidence is driven by sample size AND breadth: a window of 300 trades
   // from 5 wallets is less trustworthy than the same trades from 50 wallets.
   // Holder history is the third leg — without it the growth leg is a guess.
-  const confidence: Confidence =
+  // Then two honesty drops, one level each: an incomplete 29-day history
+  // check (part of the new-money read is a fallback guess), and a window that
+  // covers less than half of what was asked for (a busy token's "24h" can be
+  // its last 1.35h). The badge must never say High while the fine print says
+  // the data is partial.
+  const baseConfidence: Confidence =
     stats.trades >= 100 && stats.uniqueBuyers >= 30 && growth.pct !== null
       ? "high"
       : stats.trades >= 30 && stats.uniqueBuyers >= 10
         ? "medium"
         : "low";
+  const CONFIDENCE_ORDER: Confidence[] = ["low", "medium", "high"];
+  let confidenceIdx = CONFIDENCE_ORDER.indexOf(baseConfidence);
+  if (historyDegraded) confidenceIdx = Math.max(0, confidenceIdx - 1);
+  if (windowCoverage !== null && windowCoverage < 0.5)
+    confidenceIdx = Math.max(0, confidenceIdx - 1);
+  const confidence = CONFIDENCE_ORDER[confidenceIdx];
 
   let story: string;
   if (stats.trades === 0) {
@@ -806,5 +846,6 @@ export function buildScore(input: {
     momentum: analyzeMomentum(trades, input.firstTime, sellers),
     scoreRange,
     smartMoney: analyzeSmartMoney(trades, input.activity),
+    requestedHours: input.requestedHours,
   };
 }

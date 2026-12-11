@@ -268,7 +268,14 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
             small penalty when the top 10 wallets hold most of the supply. Trend compares the recent
             half of the window with the earlier half. Confidence is {data.score.confidence} —{" "}
             {data.score.metrics.trades} trades from {data.score.metrics.uniqueBuyers} buyers
-            {data.score.components.holderGrowth !== null ? ", holder history present" : ", no holder history"}.
+            {data.score.components.holderGrowth !== null ? ", holder history present" : ", no holder history"}
+            {data.score.metrics.historyDegraded ? ", history check incomplete" : ""}
+            {data.score.requestedHours !== null &&
+            data.score.metrics.trades > 0 &&
+            data.score.metrics.windowHours < data.score.requestedHours * 0.9
+              ? `, covers ${formatWindow(data.score.metrics.windowHours)} of ${formatWindow(data.score.requestedHours)} selected`
+              : ""}
+            .
             On thin data (medium or low confidence) the ring shows a likely range instead of one number — the
             range widens as the trade count falls, and stretches down to the pessimistic score when
             the 29-day history check was incomplete. A burst-driven flag means over 40% of trades
@@ -350,6 +357,16 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
                   : "No break-even wall to show."}{" "}
                 Of {p.holdersCount} holder{p.holdersCount === 1 ? "" : "s"} we can price
                 {p.underwaterVolumePct !== null ? ` · ${formatSharePct(p.underwaterVolumePct)} of their buy volume` : ""}.
+                {p.holdersBuyVolumeSharePct !== null && (
+                  <>
+                    {" "}
+                    That read covers {formatSharePct(p.holdersBuyVolumeSharePct)} of all buy
+                    volume
+                    {p.holdersBuyVolumeSharePct < 10
+                      ? " — a thin slice: most buying in this window came from wallets that also sold."
+                      : "."}
+                  </>
+                )}
               </p>
             </>
           )}
@@ -647,6 +664,22 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
                 <span className="text-muted"> (rough estimate).</span>
               </p>
             )}
+            {score.requestedHours !== null &&
+              score.metrics.trades > 0 &&
+              score.metrics.windowHours < score.requestedHours * 0.9 && (
+                <p className="mt-1 text-xs leading-relaxed">
+                  <span className="text-muted">Covers </span>
+                  <span className="font-semibold text-amber-400 tabular-nums">
+                    {formatWindow(score.metrics.windowHours)} of{" "}
+                    {formatWindow(score.requestedHours)} selected
+                  </span>
+                  <span className="text-muted">
+                    {score.metrics.trades >= 1000
+                      ? " — limited to the most recent 1,000 trades."
+                      : " — not enough trades to fill the window."}
+                  </span>
+                </p>
+              )}
           </div>
         </div>
 

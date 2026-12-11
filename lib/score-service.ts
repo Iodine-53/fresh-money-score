@@ -86,6 +86,7 @@ export async function scoreToken(address: string, range: RangeKey = "live"): Pro
     firstTime,
     activity,
     priceUsd: token.priceUsd,
+    requestedHours: range === "live" ? null : RANGE_MS[range] / 3_600_000,
   });
 
   return { token, score, computedAt: new Date().toISOString() };

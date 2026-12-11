@@ -45,7 +45,9 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   before the window (at least 3 counts as experienced), and their net buying is shown — with the
   other wallets' net stated when the two point opposite ways.
 - **Confidence badge** — high / medium / low, shown on the card next to the band, driven by trade
-  count, buyer count, and holder history.
+  count, buyer count, holder history, history completeness, and window coverage; it drops a
+  level when the 29-day history check was incomplete or the window covers less than half of the
+  range selected.
 - **Liquidity and slippage** — total reserves across the token's pools, and the estimated price
   impact of a $1,000 sell, so a buyer can see whether they can realistically exit.
 - **My Bag** — connect a wallet (Phantom / Solflare) or paste any Solana address (there is a
@@ -113,8 +115,10 @@ All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
    trades/range endpoint (`/onchain/networks/solana/tokens/{address}/trades/range`,
    cursor pagination, up to 1,000 trades). A hot token can do thousands of trades in a
    day, so the range fetch is capped and the card shows the actual window covered, which
-   can be shorter than the range picked. Holder growth always uses the 7-day chart
-   whatever the range. There is no 1y option: the range endpoint caps a window at
+   can be shorter than the range picked — a busy token's "24h" can be its last 1.35h. The
+   card states the coverage ("covers 1.4h of 24h selected") and confidence drops a level
+   when less than half of the requested window is covered. Holder growth always uses the
+   7-day chart whatever the range. There is no 1y option: the range endpoint caps a window at
    30 days per call. The $100 floor stretches the window from minutes to hours —
    for hot tokens at peak it can be under an hour (observed ~57 minutes for BONK, WIF and JUP),
    for quieter tokens it reaches hours or ~a day. Each trade gives the signing wallet, side
@@ -143,11 +147,14 @@ All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
 6. **Trend (↑/→/↓)** — the same new-money / recycled math on the **recent half** of the window vs
    the **earlier half**; a ≥5-point swing sets the arrow.
 7. **Confidence** — `high` with ≥100 trades from ≥30 buyers and holder history, `medium` with
-   ≥30 trades from ≥10 buyers, otherwise `low`. Below 30 trades the score is withheld (`null`)
+   ≥30 trades from ≥10 buyers, otherwise `low`. Then two honesty drops, one level each: an
+   incomplete 29-day history check, and a window covering less than half of what was asked for
+   (a busy token's "24h" can be its last 1.35h). Below 30 trades the score is withheld (`null`)
    rather than guessed, and the story says so. The card shows the confidence as a badge next to
-   the band, with the reason (trade count, buyer count, holder history) in the breakdown. A
-   window of many trades from a handful of wallets is less trustworthy than the same trades from
-   many wallets, which is why buyer count is part of the rule.
+   the band, with the reason (trade count, buyer count, holder history, history completeness,
+   window coverage) in the breakdown. A window of many trades from a handful of wallets is less
+   trustworthy than the same trades from many wallets, which is why buyer count is part of the
+   rule.
 8. **Score range** — when a score exists it carries an interval, not just a point. The half-width
    shrinks with sample size (±15 at 30 trades, ±5 at 100, ±2 at 300+). When the 29-day history
    check failed for some wallets, the low end extends to the pessimistic score — the same formula
@@ -171,7 +178,11 @@ sold), and its first buy → first sell times.
    entry is above the current price, the share of their buy volume, and the **break-even wall**
    (their volume-weighted average entry — the price the token must reach for them to sell
    without a loss). Underwater holders are waiting to sell at breakeven, so a high share is
-   overhead supply sitting above the price.
+   overhead supply sitting above the price. The card also states how much of the buying the
+   read describes — the holders' buy volume as a share of all buy volume. On a flipper-heavy
+   token that share can be a few percent, in which case the card says so ("a thin slice"):
+   the underwater % is a cliff — entries cluster in a tight band, so a small price move
+   through the wall flips most holders from underwater to above water at once.
 2. **Musical chairs** — the **median** minutes from a wallet's first buy to its first sell after
    it (median, not mean, so one diamond hand cannot hide a hundred flippers), and the share of
    buyers who sold after buying. Needs at least 3 wallets that sold to report a median.
