@@ -353,27 +353,29 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
   );
 }
 
+const MOMENTUM_COPY: Record<MomentumLabel, { label: string; badge: string; color: string }> = {
+  accelerating: {
+    label: "Accelerating",
+    badge: "bg-lime-400/15 text-lime-400",
+    color: "text-lime-400",
+  },
+  steady: {
+    label: "Steady",
+    badge: "bg-amber-400/15 text-amber-400",
+    color: "text-amber-400",
+  },
+  declining: {
+    label: "Declining",
+    badge: "bg-red-400/15 text-red-400",
+    color: "text-red-400",
+  },
+};
+
 function MomentumPanel({ data }: { data: ScoreResponse }) {
   const m = data.score.momentum;
   if (!m) return null;
 
-  const copy: Record<MomentumLabel, { label: string; badge: string; color: string }> = {
-    accelerating: {
-      label: "Accelerating",
-      badge: "bg-lime-400/15 text-lime-400",
-      color: "text-lime-400",
-    },
-    steady: {
-      label: "Steady",
-      badge: "bg-amber-400/15 text-amber-400",
-      color: "text-amber-400",
-    },
-    declining: {
-      label: "Declining",
-      badge: "bg-red-400/15 text-red-400",
-      color: "text-red-400",
-    },
-  }[m.label];
+  const copy = MOMENTUM_COPY[m.label];
   const max = Math.max(...m.bucketsUsd, 1);
   const lastBuyers = m.bucketsBuyers[3];
 
