@@ -13,7 +13,7 @@ import {
   Zap,
 } from "lucide-react";
 import type { ScoreResponse } from "./api-types";
-import type { Band, MomentumLabel } from "@/lib/score";
+import type { Band, Confidence, MomentumLabel } from "@/lib/score";
 import { BAND_COPY, slippagePctForSell } from "@/lib/score";
 import {
   formatPct,
@@ -24,6 +24,26 @@ import {
   shortAddress,
 } from "@/lib/format";
 import { BAND_STYLE, BandBadge, MetricBar, TrendPill } from "./ui";
+
+const CONFIDENCE_STYLE: Record<Confidence, { label: string; className: string }> = {
+  high: { label: "High confidence", className: "border-lime-400/30 bg-lime-400/10 text-lime-300" },
+  medium: {
+    label: "Medium confidence",
+    className: "border-amber-400/30 bg-amber-400/10 text-amber-300",
+  },
+  low: { label: "Low confidence", className: "border-red-400/30 bg-red-400/10 text-red-300" },
+};
+
+function ConfidenceBadge({ confidence }: { confidence: Confidence }) {
+  const style = CONFIDENCE_STYLE[confidence];
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${style.className}`}
+    >
+      {style.label}
+    </span>
+  );
+}
 
 function ScoreRing({
   score,
@@ -246,10 +266,13 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
           <p className="text-xs leading-relaxed text-muted">
             Score = 45% new money + 30% cleanliness (100 − recycled) + 25% 7-day holder growth, minus a
             small penalty when the top 10 wallets hold most of the supply. Trend compares the recent
-            half of the window with the earlier half. On thin data (medium confidence) the ring shows
-            a likely range instead of one number — the range widens as the trade count falls, and
-            stretches down to the pessimistic score when the 29-day history check was incomplete. A
-            burst-driven flag means over 40% of trades landed in a single minute. Raw inputs:{" "}
+            half of the window with the earlier half. Confidence is {data.score.confidence} —{" "}
+            {data.score.metrics.trades} trades from {data.score.metrics.uniqueBuyers} buyers
+            {data.score.components.holderGrowth !== null ? ", holder history present" : ", no holder history"}.
+            On thin data (medium or low confidence) the ring shows a likely range instead of one number — the
+            range widens as the trade count falls, and stretches down to the pessimistic score when
+            the 29-day history check was incomplete. A burst-driven flag means over 40% of trades
+            landed in a single minute. Raw inputs:{" "}
             <span className="text-slate-300">CoinGecko Onchain</span> token trades, 29-day wallet
             trade history, holders chart and top holders.
           </p>
@@ -424,7 +447,8 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
         </span>
       </div>
       <p className="mt-1 text-sm leading-relaxed text-muted">
-        Change in fresh buying from the first slice of the window to the last.{" "}
+        Change in fresh buying across the window, from the fitted trend line through all four
+        slices.{" "}
         {lastBuyers} new buyer{lastBuyers === 1 ? "" : "s"} in the latest slice.
       </p>
       <div className="mt-4 flex h-28 items-end gap-2">
@@ -465,6 +489,15 @@ function SmartMoneyPanel({ data }: { data: ScoreResponse }) {
     s.smartNetUsd === 0
       ? "net $0"
       : `net ${s.smartNetUsd >= 0 ? "+" : "−"}${formatUsdCompact(Math.abs(s.smartNetUsd))}`;
+  // The other wallets' net: when the experienced wallets and everyone else
+  // point opposite ways, that split is the story — say it plainly.
+  const othersNetUsd = data.score.metrics.netBuyVolumeUsd - s.smartNetUsd;
+  const split =
+    s.smartNetUsd !== 0 && othersNetUsd !== 0 && Math.sign(othersNetUsd) !== Math.sign(s.smartNetUsd)
+      ? `Overall net inflow is ${data.score.metrics.netBuyVolumeUsd === 0 ? "$0" : `${data.score.metrics.netBuyVolumeUsd >= 0 ? "+" : "−"}${formatUsdCompact(Math.abs(data.score.metrics.netBuyVolumeUsd))}`}, so the other wallets were net ${
+          othersNetUsd > 0 ? "buying" : "selling"
+        } ${formatUsdCompact(Math.abs(othersNetUsd))} in the same window.`
+      : null;
 
   return (
     <div className="mt-7 border-t border-white/8 pt-5">
@@ -483,10 +516,13 @@ function SmartMoneyPanel({ data }: { data: ScoreResponse }) {
         and are {netText} — {verb}.
         {s.activityDegraded ? " History check was incomplete for some wallets." : ""}
       </p>
+      {split !== null && (
+        <p className="mt-1 text-sm leading-relaxed text-muted">{split}</p>
+      )}
       <p className="mt-3 text-sm leading-relaxed text-muted">
-        “Experienced” means the wallet traded some token in the 29 days before this window. Only
-        up to the top 20 buyers by volume are checked — each check is an API call, so the long
-        tail stays unchecked.
+        “Experienced” means the wallet traded at least 3 different tokens in the 29 days before
+        this window (from its most recent 100 trades). Only up to the top 20 buyers by volume are
+        checked — each check is an API call, so the long tail stays unchecked.
       </p>
     </div>
   );
@@ -496,6 +532,10 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
   const { token, score } = data;
   const band = BAND_COPY[score.band];
   const slip = slippagePctForSell(token.liquidityUsd);
+  const inflowSharePct =
+    score.metrics.totalVolumeUsd > 0
+      ? (score.metrics.netBuyVolumeUsd / score.metrics.totalVolumeUsd) * 100
+      : null;
   const shareUrl = `${origin}/?token=${token.address}`;
   const blinkUrl = `${origin}/api/actions/fresh-money?token=${token.address}`;
   const change = token.change24hPct ?? null;
@@ -548,7 +588,7 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
           <ScoreRing
             score={score.score}
             band={score.band}
-            range={score.confidence === "medium" ? score.scoreRange : null}
+            range={score.confidence !== "high" ? score.scoreRange : null}
           />
 
           <div className="min-w-0 flex-1">
@@ -557,6 +597,7 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
             <div className="mt-2 flex flex-wrap items-center gap-2.5">
               <BandBadge band={score.band} label={band.label} />
               <TrendPill direction={score.trend.direction} delta={score.trend.delta} />
+              <ConfidenceBadge confidence={score.confidence} />
             </div>
 
             <p className="mt-4 text-[15px] leading-relaxed text-slate-200">{score.story}</p>
@@ -573,7 +614,12 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
               </span>
               <span className="text-muted">
                 {" "}
-                — buy volume minus sell volume. Positive means more money entered than left.
+                — buy volume minus sell volume
+                {inflowSharePct !== null
+                  ? `, ${Math.abs(inflowSharePct).toFixed(1)}% of turnover${
+                      Math.abs(inflowSharePct) < 2 ? ", basically neutral" : ""
+                    }.`
+                  : ". Positive means more money entered than left."}
               </span>
             </p>
             {score.metrics.burstDriven && (

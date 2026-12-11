@@ -29,19 +29,23 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   between buying and selling, and what the **first-hour (genesis) buyers** did — still holding or
   already out.
 - **Fresh Money Momentum** — whether the fresh buying is accelerating or drying up: the window
-  split into 4 equal slices, fresh buy volume per slice, and the % change from the first slice
-  to the last, with an Accelerating / Steady / Declining badge.
-- **Net inflow** — buy volume minus sell volume in the window, shown on the card: positive means
-  more money entered than left.
-- **Score range on thin data** — when confidence is medium (30–99 trades, or missing holder
-  history) the ring shows a likely range (say 58–72) instead of one precise-looking number; the
-  range narrows as the trade count grows, and stretches down to the pessimistic score when the
-  29-day history check was incomplete.
+  split into 4 equal slices, fresh buy volume per slice, and the % change of the fitted trend
+  line across all four slices, with an Accelerating / Steady / Declining badge.
+- **Net inflow** — buy volume minus sell volume in the window, shown on the card with its share
+  of turnover: under 2% of turnover it reads "basically neutral", because a few thousand dollars
+  on hundreds of thousands of turnover is noise, not a signal.
+- **Score range on thin data** — when confidence is medium or low (under 100 trades, under 30
+  buyers, or missing holder history) the ring shows a likely range (say 58–72) instead of one
+  precise-looking number; the range narrows as the trade count grows, and stretches down to the
+  pessimistic score when the 29-day history check was incomplete.
 - **Burst detection** — when over 40% of a window's trades land in a single minute, the card
   flags it as burst-driven: the score leans on a short burst, so read it with care.
 - **Smart money (lite)** — whether the experienced wallets are accumulating or exiting: the top
-  20 buyers by volume are checked for any trades on any token in the 29 days before the window,
-  and their net buying is shown.
+  20 buyers by volume are checked for how many different tokens they traded in the 29 days
+  before the window (at least 3 counts as experienced), and their net buying is shown — with the
+  other wallets' net stated when the two point opposite ways.
+- **Confidence badge** — high / medium / low, shown on the card next to the band, driven by trade
+  count, buyer count, and holder history.
 - **Liquidity and slippage** — total reserves across the token's pools, and the estimated price
   impact of a $1,000 sell, so a buyer can see whether they can realistically exit.
 - **My Bag** — connect a wallet (Phantom / Solflare) or paste any Solana address (there is a
@@ -138,13 +142,17 @@ All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
 
 6. **Trend (↑/→/↓)** — the same new-money / recycled math on the **recent half** of the window vs
    the **earlier half**; a ≥5-point swing sets the arrow.
-7. **Confidence** — `high` with ≥100 trades and holder history, `medium` with ≥30, otherwise `low`.
-   Below 30 trades the score is withheld (`null`) rather than guessed, and the story says so.
+7. **Confidence** — `high` with ≥100 trades from ≥30 buyers and holder history, `medium` with
+   ≥30 trades from ≥10 buyers, otherwise `low`. Below 30 trades the score is withheld (`null`)
+   rather than guessed, and the story says so. The card shows the confidence as a badge next to
+   the band, with the reason (trade count, buyer count, holder history) in the breakdown. A
+   window of many trades from a handful of wallets is less trustworthy than the same trades from
+   many wallets, which is why buyer count is part of the rule.
 8. **Score range** — when a score exists it carries an interval, not just a point. The half-width
    shrinks with sample size (±15 at 30 trades, ±5 at 100, ±2 at 300+). When the 29-day history
    check failed for some wallets, the low end extends to the pessimistic score — the same formula
    with unknown wallets counted as NOT fresh. The card shows the range instead of the number when
-   confidence is medium; on high confidence it shows the number.
+   confidence is medium or low; on high confidence it shows the number.
 9. **Burst detection** — the densest 60-second span of the window (sliding window, so a burst
    straddling a clock minute is not split). Over 40% of trades in one minute with 30+ trades
    flags the window as burst-driven. A burst can be genuine news, not manipulation — the flag
@@ -195,11 +203,15 @@ for consumers, **not financial advice**.
 
 The score is a snapshot; momentum says whether the fresh buying behind it is accelerating or
 drying up. The window is split into 4 equal time slices and fresh buy volume (same first-time
-definition as the score) is read per slice. The headline is the % change from the first slice
-to the last: **≥ +20% is Accelerating, ≤ −20% is Declining, anything between is Steady**. A
-first slice of zero with fresh buying in the last slice reads as Accelerating ("From zero" —
-no % can be computed from nothing). The card shows the four slices as bars plus the count of
-new buyers in the latest slice.
+definition as the score) is read per slice. The headline is the % change of the fitted trend
+line across all four slices (least-squares slope): the line's value at the last slice minus
+its value at the first, as a % of the fitted first value. **≥ +20% is Accelerating, ≤ −20% is
+Declining, anything between is Steady**. A fitted line that starts at or below zero and ends
+above it reads as Accelerating ("From zero" — no % can be computed from nothing). Using all
+four slices means one endpoint — a mid-window spike or a quiet first hour — cannot set the
+badge on its own. A single number still cannot capture a spike-then-fall shape, so the card
+shows the four slices as bars plus the count of new buyers in the latest slice: the bars are
+the real read, the % is only the overall direction.
 
 It needs the score's 30-trade floor — on a thin window the
 shape is noise, so the panel simply does not render. It does not change the score; it is a
@@ -209,14 +221,19 @@ separate read on the same data, so it costs no extra API calls.
 
 **Smart money (lite).** The question is not just whether the buying is fresh, but whether the
 wallets doing it have done this before. For the top 20 buyers by volume, the app checks the
-wallet-trades endpoint with NO token filter: did the wallet trade any token in the 29 days
-before the window? A wallet that is new to this token but has traded others counts as
-experienced. The panel shows how many of the top 20 are experienced, how much they bought
-(and what share of all buying that is), and their net position — buy volume minus sell volume
-in the window — labelled accumulating, exiting, or even. Only the top 20 are checked, because
-each check is an API call; the long tail stays unchecked. If every check fails, the panel does
-not render at all — there is no read, not a "zero smart money" read. "Experienced" is a proxy
-for activity, not a guarantee of skill: a busy wallet can still be wrong.
+wallet-trades endpoint with NO token filter and counts how many DIFFERENT tokens the wallet
+traded in the 29 days before the window (from its most recent 100 trades, excluding SOL, which
+sits on one side of nearly every Solana swap). A wallet counts as experienced when it traded at
+least 3 different tokens — a bot hammering one token clears "any trade" but not this. The panel
+shows how many of the top 20 are experienced, how much they bought (and what share of all
+buying that is), and their net position — buy volume minus sell volume in the window — labelled
+accumulating, exiting, or even. When the experienced wallets and everyone else point opposite
+ways, the panel says so: the other wallets' net is stated next to the overall net inflow. Only
+the top 20 are checked, because each check is an API call; the long tail stays unchecked. If
+every check fails, the panel does not render at all — there is no read, not a "zero smart
+money" read. "Experienced" is a proxy for breadth of activity, not a guarantee of skill: a busy
+wallet can still be wrong. Realized profit or win rate would be a stronger read, but it needs
+each wallet's full trade history (many paginated calls per wallet) and is not in this build.
 
 **Liquidity and slippage.** The token endpoint reports total reserves across the token's pools
 (`total_reserve_in_usd`) — the depth a seller sells into. The card shows the reserves and the
@@ -237,7 +254,7 @@ Base URL `https://pro-api.coingecko.com/api/v3`, header `x-cg-pro-api-key: $COIN
 | `/onchain/networks/solana/tokens/{address}/trades?trade_volume_in_usd_greater_than=100` | Wallet-level trades → new money, recycled volume, trend |
 | `/onchain/networks/solana/tokens/{address}/trades/range?from=…&to=…` | Time-window trades (30m / 1h / 24h picker), cursor pages of 300, up to 1,000 trades |
 | `/onchain/networks/solana/wallets/{address}/trades?token=…&from=…&to=…` | 29-day history per buyer wallet → first-time check (first page only, `per_page=1`) |
-| `/onchain/networks/solana/wallets/{address}/trades?from=…&to=…` | Same endpoint, no token filter → cross-token activity for the smart-money read (top 20 buyers) |
+| `/onchain/networks/solana/wallets/{address}/trades?from=…&to=…` | Same endpoint, no token filter → distinct-token count per wallet for the smart-money read (top 20 buyers, first 100 trades) |
 | `/onchain/networks/solana/tokens/{address}/holders_chart?days=7` | 7-day holder count → holder growth |
 | `/onchain/networks/solana/tokens/{address}/top_holders` | Top-10 concentration (scoring penalty + "why" panel) |
 | `/onchain/wallets/{address}/balances?networks=solana` | "My Bag": wallet holdings and their value |

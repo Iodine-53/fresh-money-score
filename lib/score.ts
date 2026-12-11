@@ -61,13 +61,14 @@ export type SmartMoneyLabel = "accumulating" | "exiting" | "even";
 
 /**
  * Smart money (lite) — what the experienced wallets are doing. "Experienced"
- * means the wallet traded some token in the 29 days before the window, so a
- * wallet that is new to THIS token but has traded others still counts. Only
- * the top 20 buyers by volume are checked (each check is an API call). Null
- * when nothing could be checked, or every check failed.
+ * means the wallet traded at least 3 different tokens in the 29 days before
+ * the window (from its most recent 100 trades), so a wallet that is new to
+ * THIS token but has traded others still counts — and a bot hammering one
+ * token does not. Only the top 20 buyers by volume are checked (each check
+ * is an API call). Null when nothing could be checked, or every check failed.
  */
 export interface SmartMoney {
-  /** Top buyers checked that were active before the window. */
+  /** Top buyers checked that traded at least 3 different tokens before the window. */
   smartBuyers: number;
   /** Top buyers checked (the denominator). */
   checkedBuyers: number;
@@ -93,9 +94,12 @@ export function slippagePctForSell(liquidityUsd: number | null, sizeUsd = 1000):
   return (sizeUsd / (liquidityUsd + sizeUsd)) * 100;
 }
 
+/** Distinct tokens a wallet must have traded in the 29 days before the window to count as experienced. A bot hammering one token clears "any trade" but not this. */
+export const SMART_MONEY_MIN_TOKENS = 3;
+
 export function analyzeSmartMoney(
   trades: TradeRow[],
-  activity: Map<string, boolean | null>,
+  activity: Map<string, number | null>,
 ): SmartMoney | null {
   if (activity.size === 0) return null;
   const buyVolumeByWallet = new Map<string, number>();
@@ -115,13 +119,13 @@ export function analyzeSmartMoney(
   let smartNetUsd = 0;
   let activityDegraded = false;
   let checked = 0;
-  for (const [wallet, active] of activity) {
-    if (active === null) {
+  for (const [wallet, distinctTokens] of activity) {
+    if (distinctTokens === null) {
       activityDegraded = true;
       continue;
     }
     checked += 1;
-    if (!active) continue;
+    if (distinctTokens < SMART_MONEY_MIN_TOKENS) continue;
     smartBuyers += 1;
     const buy = buyVolumeByWallet.get(wallet) ?? 0;
     const sell = sellVolumeByWallet.get(wallet) ?? 0;
@@ -151,16 +155,16 @@ export type MomentumLabel = "accelerating" | "steady" | "declining";
  * Fresh Money Momentum — is the fresh buying accelerating or drying up?
  * The window is split into 4 equal time slices and fresh buy volume (same
  * first-time definition as the score) is read per slice. The headline is the
- * % change from the first slice to the last. Null when the window is too
- * thin to read a shape (under the score's 30-trade floor, a zero-length
- * window, or no fresh buying at all).
+ * % change of the fitted trend line across all four slices. Null when the
+ * window is too thin to read a shape (under the score's 30-trade floor, a
+ * zero-length window, or no fresh buying at all).
  */
 export interface Momentum {
   /** Fresh buy volume (USD) in each of the 4 slices, oldest first. */
   bucketsUsd: number[];
   /** Distinct first-time wallets that bought in each slice, oldest first. */
   bucketsBuyers: number[];
-  /** % change in fresh buy volume, last slice vs first slice. Null when the first slice had no fresh buying. */
+  /** % change in fresh buy volume across the window, from the fitted trend line (see analyzeMomentum). Null when the line starts at or below zero ("From zero"). */
   changePct: number | null;
   label: MomentumLabel;
 }
@@ -575,20 +579,35 @@ export function analyzeMomentum(
   }
   const totalFresh = bucketsUsd.reduce((a, b) => a + b, 0);
   if (totalFresh <= 0) return null;
-  const first = bucketsUsd[0];
-  const last = bucketsUsd[3];
-  // First slice zero with fresh buying in the last slice is accelerating
-  // ("From zero" — no % can be computed from nothing). First and last both
-  // zero is 0% change, steady.
-  const changePct = first > 0 ? ((last - first) / first) * 100 : last === 0 ? 0 : null;
+  // Trend line across all four slices (least-squares slope), not first vs
+  // last: a single endpoint — a mid-window spike or a quiet first hour —
+  // must not set the badge on its own. The headline is the fitted line's
+  // change from the first slice to the last, as a % of the fitted first
+  // value. When the fitted line starts at or below zero and ends above it,
+  // that is accelerating "From zero" (no % can be computed from nothing).
+  // A single number still cannot capture a spike-then-fall shape — the bars
+  // are the real read, the % is only the overall direction.
+  const yMean = totalFresh / 4;
+  let cross = 0;
+  for (let i = 0; i < 4; i++) cross += (i - 1.5) * (bucketsUsd[i] - yMean);
+  const slope = cross / 5; // Σ(x−x̄)² = 5 for x = 0..3
+  const intercept = yMean - slope * 1.5;
+  const fittedFirst = intercept;
+  const fittedLast = intercept + 3 * slope;
   // ±20% is the heuristic band: inside it the flow is steady, outside it the
-  // direction is clear. A first slice of zero with fresh buying in the last
-  // slice is accelerating by definition (from nothing to something).
+  // direction is clear. A fitted first value at or below 1% of the mean is
+  // "from zero" in practice — the line starts at a rounding artifact, not a
+  // real base — so it reads as accelerating with no % rather than a
+  // five-figure percentage.
+  const changePct =
+    fittedFirst > yMean * 0.01
+      ? Math.round(((fittedLast - fittedFirst) / fittedFirst) * 100) || 0
+      : fittedLast > 0
+        ? null
+        : 0;
   const label: MomentumLabel =
     changePct === null
-      ? last > 0
-        ? "accelerating"
-        : "steady"
+      ? "accelerating"
       : changePct >= 20
         ? "accelerating"
         : changePct <= -20
@@ -614,11 +633,11 @@ export function buildScore(input: {
    */
   firstTime: Map<string, boolean | null>;
   /**
-   * wallet → true if it traded ANY token in the 29 days before the window,
-   * false if it had no trades in that range, null if the activity check
-   * failed. Only the top buyers are checked (see score-service).
+   * wallet → number of distinct tokens it traded in the 29 days before the
+   * window (excluding SOL; from its most recent 100 trades), null if the
+   * activity check failed. Only the top buyers are checked (see score-service).
    */
-  activity: Map<string, boolean | null>;
+  activity: Map<string, number | null>;
   /** Current token price in USD, for the People Check's underwater read. Null when unknown. */
   priceUsd: number | null;
 }): ScoreResult {
@@ -731,8 +750,15 @@ export function buildScore(input: {
     scoreRange = [Math.round(lo), Math.round(hi)];
   }
 
+  // Confidence is driven by sample size AND breadth: a window of 300 trades
+  // from 5 wallets is less trustworthy than the same trades from 50 wallets.
+  // Holder history is the third leg — without it the growth leg is a guess.
   const confidence: Confidence =
-    stats.trades >= 100 && growth.pct !== null ? "high" : stats.trades >= 30 ? "medium" : "low";
+    stats.trades >= 100 && stats.uniqueBuyers >= 30 && growth.pct !== null
+      ? "high"
+      : stats.trades >= 30 && stats.uniqueBuyers >= 10
+        ? "medium"
+        : "low";
 
   let story: string;
   if (stats.trades === 0) {

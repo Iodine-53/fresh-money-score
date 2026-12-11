@@ -424,28 +424,43 @@ export async function checkFirstTimeBuyers(
 
 /* ------------------------------------------- smart money (cross-token) */
 
+// Wrapped SOL: nearly every Solana swap has it on one side, so it is
+// excluded from the distinct-token count — otherwise every one-token trader
+// would count as two tokens.
+const SOL_MINT = "So11111111111111111111111111111111111111112";
+
 /**
  * GET /onchain/networks/solana/wallets/{address}/trades?from=...&to=...
- * (no `token` filter) — did the wallet trade ANY token inside [from, to]?
- * First page only (per_page=1): existence is the answer. Same error
- * contract as walletTradedTokenBefore: 404 means no record → false, anything
- * else is unknown (null). The `token` param is deliberately omitted, so the
- * check reads the wallet's whole history, not just this token.
+ * (no `token` filter) — how many DIFFERENT tokens did the wallet trade
+ * inside [from, to]? First page only (per_page=100, the most recent trades):
+ * the count is a breadth read, not a full history. Returns the distinct
+ * non-SOL token count (0 when the wallet has no trades in the range), and
+ * null when the check itself failed. A 404 means "no record for that
+ * wallet" and counts as 0, not unknown.
  */
-export async function walletActiveBefore(
+export async function walletDistinctTokensBefore(
   wallet: string,
   fromISO: string,
   toISO: string,
-): Promise<boolean | null> {
+): Promise<number | null> {
   try {
     const body = await cgGet<{ data?: Record<string, unknown>[] }>(
       `/onchain/networks/solana/wallets/${wallet}/trades`,
-      { from: fromISO, to: toISO, per_page: 1 },
+      { from: fromISO, to: toISO, per_page: 100 },
       3600,
     );
-    return (body.data?.length ?? 0) > 0;
+    const tokens = new Set<string>();
+    for (const row of body.data ?? []) {
+      const a = row.attributes as Record<string, any> | undefined;
+      if (!a) continue;
+      for (const key of ["from_token_address", "to_token_address"]) {
+        const addr = typeof a[key] === "string" ? a[key] : "";
+        if (addr && addr !== SOL_MINT) tokens.add(addr);
+      }
+    }
+    return tokens.size;
   } catch (err) {
-    if (err instanceof ApiError && err.status === 404) return false;
+    if (err instanceof ApiError && err.status === 404) return 0;
     return null;
   }
 }
@@ -453,25 +468,25 @@ export async function walletActiveBefore(
 export const SMART_MONEY_CAP = 20;
 
 /**
- * For each of the top buyers, was it active on ANY token in the 29 days
- * before the current trade window? Returns wallet → true (experienced) /
- * false (no trades in the range — brand-new or inactive wallet) / null
- * (check failed). Same range, caching and chunking as the first-time check.
- * Only the top SMART_MONEY_CAP buyers are checked: the smart-money read is
- * about the wallets moving the most money, and each check is an API call.
+ * For each of the top buyers, how many different tokens did it trade in the
+ * 29 days before the current trade window? Returns wallet → distinct-token
+ * count / null (check failed). Same range, caching and chunking as the
+ * first-time check. Only the top SMART_MONEY_CAP buyers are checked: the
+ * smart-money read is about the wallets moving the most money, and each
+ * check is an API call.
  */
 export async function checkWalletActivity(
   buyers: string[],
   windowStartMs: number,
-): Promise<Map<string, boolean | null>> {
-  const out = new Map<string, boolean | null>();
+): Promise<Map<string, number | null>> {
+  const out = new Map<string, number | null>();
   if (buyers.length === 0) return out;
   const to = toHourISO(windowStartMs);
   const from = toHourISO(windowStartMs - HISTORY_LOOKBACK_DAYS * 24 * 3_600_000);
   for (let i = 0; i < buyers.length; i += HISTORY_CONCURRENCY) {
     const chunk = buyers.slice(i, i + HISTORY_CONCURRENCY);
     const results = await Promise.all(
-      chunk.map((wallet) => walletActiveBefore(wallet, from, to)),
+      chunk.map((wallet) => walletDistinctTokensBefore(wallet, from, to)),
     );
     chunk.forEach((wallet, j) => out.set(wallet, results[j]));
     if (results.every((r) => r === null)) {
