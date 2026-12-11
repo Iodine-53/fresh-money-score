@@ -1,0 +1,183 @@
+# Fresh Money Score
+
+**A 0–100 read on whether a Solana token is pulling in fresh money — or just recycling its own volume.**
+
+Paste any Solana token, or connect/paste a wallet to score what you hold. Every number comes from live
+CoinGecko Onchain data (token trades, holders chart, top holders, wallet balances). Built for the
+**Long Tail CoinGecko × Solana Hackathon — Consumer Apps track**.
+
+---
+
+## What it does
+
+- **Score any Solana token.** Paste a mint address, type a ticker (`BONK`, `WIF`, `PENGU`), or tap a
+  popular / trending chip.
+- **Hero Fresh Money Score (0–100)** with a color band and an ↑ / ↓ / → trend:
+
+  | Score | Band | Meaning |
+  |---|---|---|
+  | 70–100 | 🟢 **Strong new demand** | Buying is mostly one-way; wallets that buy do not flip it back. |
+  | 40–69 | 🟠 **Mixed — watch closely** | Some fresh demand, but a large share of volume round-trips. |
+  | 0–39 | 🔴 **Mostly recycled** | Volume is dominated by wallets trading in circles. |
+
+- **One plain-English story sentence** grounded in the actual metrics (no boilerplate).
+- **"Why this score?"** — collapsed by default, showing the three plain metrics: **New money %**,
+  **Recycled / wash activity %**, and **7-day holder growth %**, plus the trade window, wallet counts
+  and top-10 concentration.
+- **My Bag** — connect a wallet (Phantom / Solflare) or paste any Solana address (there is a
+  one-click sample wallet) to score the biggest non-stablecoin position in that wallet.
+- **Share / Blink** — copies a shareable link, and the app is a **Solana Action (Blink)** endpoint
+  that renders as a card in X, Phantom and other Blink clients.
+- `Data by CoinGecko` attribution in the footer.
+
+Deep links: `/?token=<mint>`, `/?bag=<wallet>` (opens straight onto that bag), `/?why=1` (breakdown open).
+
+## Quick start
+
+```bash
+cd projects/fresh-money-score
+cp .env.example .env.local        # then paste your CoinGecko Analyst key
+npm install
+npm run dev                       # http://localhost:3000
+# or
+npm run build && npm start
+```
+
+Requires Node 18+ (built and verified on Node 22, Next.js 14.2.35, React 18.3).
+
+### Environment
+
+`.env.example`:
+
+```bash
+# CoinGecko Onchain API key (Analyst plan). Server-side only — never expose it to the browser.
+COINGECKO_API_KEY=
+
+# Optional: a private Solana RPC for wallet connect (defaults to the public mainnet endpoint).
+NEXT_PUBLIC_SOLANA_RPC_URL=
+```
+
+`COINGECKO_API_KEY` is read **only** inside `lib/coingecko.ts`, which runs exclusively in Next.js
+route handlers. It is never prefixed with `NEXT_PUBLIC_`, never sent to the client, and `.env*` is
+git-ignored.
+
+## API
+
+| Route | What it returns |
+|---|---|
+| `GET /api/score?token=<mint or ticker>` | Token metadata + score, band, trend, metrics, story |
+| `GET /api/my-bag?wallet=<address>` | Wallet total, non-stable holdings, and the score of the biggest position |
+| `GET /api/trending` | Trending Solana base tokens from trending pools (the chips) |
+| `GET /api/actions/fresh-money?token=<mint>` | Solana Actions metadata (`type: "action"`) |
+| `POST /api/actions/fresh-money?token=<mint>` | Blink response (`type: "message"`) with the score line |
+| `GET /actions.json` | Actions registry for Blink clients |
+
+```bash
+curl "http://localhost:3000/api/score?token=DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
+curl "http://localhost:3000/api/my-bag?wallet=GNu9PBWSCpGG3u2EowdPAE2DWS9Ufy9YoW9kBrCK4ftC"
+```
+
+Errors are JSON: `{ "ok": false, "error": { "code": "token_not_found", "message": "…" } }` with a
+matching HTTP status (400 bad input, 404 unknown token/address, 429 CoinGecko rate limit, 5xx upstream).
+
+## How the score works
+
+All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
+
+1. **Trade window.** The **300 most recent trades of at least $100** for the token
+   (`/tokens/{address}/trades`). The $100 floor stretches the window from minutes to hours/days —
+   for BONK it covers ~17 hours. Each trade gives the signing wallet, side (buy/sell) and USD volume.
+2. **New money %** — share of **buy volume** that came from wallets that only bought and never sold
+   that token inside the window. (Falls back to wallet counts when there is no buy volume.)
+3. **Recycled / wash activity %** — share of **all volume** from wallets that appear on **both**
+   sides of the tape (bought and sold the same token in the window), plus any trade CoinGecko flags
+   as anomalous. This is what round-trip / wash trading looks like from the outside.
+4. **7-day holder growth %** — first vs last point of `/tokens/{address}/holders_chart?days=7`.
+5. **Score**
+
+   ```
+   score = 0.45 × freshMoney      (new money %, 60%+ earns full marks)
+         + 0.30 × cleanliness     (100 − recycled %)
+         + 0.25 × holderGrowth    (−4% → 0, +8% → 100)
+         − concentration penalty  (top-10 holders above 60% of supply)
+   ```
+
+6. **Trend (↑/→/↓)** — the same new-money / recycled math on the **recent half** of the window vs
+   the **earlier half**; a ≥5-point swing sets the arrow.
+7. **Confidence** — `high` with ≥100 trades and holder history, `medium` with ≥30, otherwise `low`.
+   Below 5 trades the score is withheld (`null`) rather than guessed, and the story says so.
+
+**Honest limits.** A wallet that bought and sold is *statistically* a round-trip, not proven wash
+trading — market makers look the same from the outside, which is why the app says "recycled / wash
+activity". `tx_from_address` is the signing wallet; aggregator routes can make one wallet appear on
+many pairs. This is a heuristic signal for consumers, **not financial advice**.
+
+## How the CoinGecko API is used
+
+Base URL `https://pro-api.coingecko.com/api/v3`, header `x-cg-pro-api-key: $COINGECKO_API_KEY`
+(all calls server-side, `lib/coingecko.ts`):
+
+| Endpoint | Used for |
+|---|---|
+| `/onchain/networks/solana/tokens/{address}` | Name, symbol, image, price, market cap, 24h volume |
+| `/onchain/networks/solana/tokens/multi/{addresses}` | One call for the icons/metadata of a wallet's holdings |
+| `/onchain/networks/solana/tokens/{address}/trades?trade_volume_in_usd_greater_than=100` | Wallet-level trades → new money, recycled volume, trend |
+| `/onchain/networks/solana/tokens/{address}/holders_chart?days=7` | 7-day holder count → holder growth |
+| `/onchain/networks/solana/tokens/{address}/top_holders` | Top-10 concentration (scoring penalty + "why" panel) |
+| `/onchain/wallets/{address}/balances?networks=solana` | "My Bag": wallet holdings and their value |
+| `/onchain/networks/solana/trending_pools` | Trending chips under the search bar |
+| `/onchain/search/pools?query=…&network=solana` | Ticker → mint address (`BONK`, `wif`, …) |
+| `/coins/markets?ids=…` | 24h price change for the token card |
+
+Responses are cached with `next.revalidate` (60s for live scoring data, 120–300s for metadata), and
+the responses carry `Cache-Control: s-maxage` headers. The key never leaves the server.
+
+## How Solana is used
+
+- **Token identity** is the SPL mint address; popular chips are pinned, everything else resolves
+  through CoinGecko search.
+- **Wallet connect** uses `@solana/wallet-adapter-react` + `@solana/wallet-adapter-react-ui` with the
+  Phantom and Solflare adapters, over `NEXT_PUBLIC_SOLANA_RPC_URL` (public mainnet by default).
+- **My Bag** sends only the public key to `/api/my-bag`; the app **never asks for a signature** and
+  never sends a transaction. Wallet data is read-only.
+- **Blink (Solana Actions)**:
+  - `app/actions.json/route.ts` publishes the rules (`/api/actions/**`).
+  - `app/api/actions/fresh-money/route.ts` answers `GET` (action card) and `POST` (`type: "message"`
+    with the score line), with the Actions CORS headers, `X-Action-Version` and
+    `X-Blockchain-Ids: solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`.
+  - Paste `https://<your-host>/api/actions/fresh-money?token=<mint>` into X or Phantom to render the
+    card; the icon is `public/fresh-money-icon.png`.
+
+## Project structure
+
+```
+app/
+  page.tsx                     # home
+  layout.tsx                   # metadata, wallet provider, global styles
+  providers.tsx                # ConnectionProvider + WalletProvider + WalletModalProvider
+  globals.css                  # Tailwind + dark theme + wallet-adapter theme overrides
+  components/
+    Dashboard.tsx              # page state, token loading, layout, footer
+    TokenSearch.tsx            # search + popular/trending chips
+    ScoreCard.tsx              # hero score, band, trend, story, "Why this score?", share/blink
+    BagPanel.tsx               # My Bag: connect / paste / sample wallet
+    WalletButton.tsx           # client-only WalletMultiButton
+    ui.tsx                     # badge, trend pill, metric bar, skeletons
+    api-types.ts               # shared response types
+  api/
+    score/route.ts             # GET /api/score
+    my-bag/route.ts            # GET /api/my-bag
+    trending/route.ts          # GET /api/trending
+    actions/fresh-money/route.ts  # Blink GET/POST/OPTIONS
+  actions.json/route.ts        # Blink registry
+lib/
+  coingecko.ts                 # server-only API client + response mapping
+  score.ts                     # pure scoring engine (window stats, trend, story)
+  score-service.ts             # token → score orchestration
+  format.ts                    # number/price/percent formatting
+```
+
+## Attribution
+
+**Data by CoinGecko** — powered by the CoinGecko Onchain API (Analyst). Solana wallet connect via
+`@solana/wallet-adapter`. Built for the Long Tail CoinGecko × Solana Hackathon, Consumer Apps track.

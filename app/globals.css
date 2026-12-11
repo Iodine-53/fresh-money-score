@@ -1,0 +1,93 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  background-color: #05070a;
+}
+
+body {
+  @apply text-white antialiased;
+  background-image:
+    radial-gradient(900px 520px at 82% -12%, rgba(184, 245, 59, 0.14), transparent 62%),
+    radial-gradient(720px 460px at 8% 4%, rgba(64, 128, 255, 0.12), transparent 60%),
+    linear-gradient(180deg, #05070a 0%, #06090d 40%, #05070a 100%);
+  background-repeat: no-repeat;
+  min-height: 100vh;
+}
+
+::selection {
+  background: rgba(184, 245, 59, 0.28);
+}
+
+/* Thin, dark scrollbars so long wallet lists stay calm. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2a3546 transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #2a3546;
+  border-radius: 9999px;
+}
+
+/* Wallet adapter default theme → Fresh Money Score theme */
+.wallet-adapter-button {
+  height: 40px !important;
+  padding: 0 16px !important;
+  border-radius: 12px !important;
+  background: #131922 !important;
+  border: 1px solid #2a3546 !important;
+  color: #e9eef7 !important;
+  font-family: inherit !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  line-height: 1 !important;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.wallet-adapter-button:not([disabled]):hover {
+  background: #1c2431 !important;
+  border-color: #3a475c !important;
+}
+.wallet-adapter-button-trigger {
+  background: #b8f53b !important;
+  border-color: #b8f53b !important;
+  color: #08130a !important;
+}
+.wallet-adapter-button-trigger:not([disabled]):hover {
+  background: #a6e52a !important;
+  border-color: #a6e52a !important;
+}
+.wallet-adapter-button-start-icon,
+.wallet-adapter-button-start-icon img {
+  width: 18px !important;
+  height: 18px !important;
+}
+.wallet-adapter-modal-wrapper {
+  background: #0e131a !important;
+  border: 1px solid #2a3546 !important;
+  border-radius: 16px !important;
+  font-family: inherit !important;
+}
+.wallet-adapter-modal-title {
+  font-weight: 600 !important;
+}
+.wallet-adapter-modal-list .wallet-adapter-button {
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  color: #e9eef7 !important;
+}
+.wallet-adapter-modal-list .wallet-adapter-button:hover {
+  background: #1c2431 !important;
+}
+.wallet-adapter-modal-button-close {
+  background: #1c2431 !important;
+}

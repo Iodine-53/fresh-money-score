@@ -1,0 +1,408 @@
+/**
+ * Thin server-side client for the CoinGecko Onchain API (Analyst plan).
+ *
+ * The API key is read from process.env.COINGECKO_API_KEY and is never sent to
+ * the browser: every call in this file runs inside a Next.js route handler.
+ */
+
+const BASE = "https://pro-api.coingecko.com/api/v3";
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function apiKey(): string {
+  const key = process.env.COINGECKO_API_KEY;
+  if (!key) {
+    throw new ApiError(500, "missing_api_key", "COINGECKO_API_KEY is not configured on the server.");
+  }
+  return key;
+}
+
+async function cgGet<T>(
+  path: string,
+  params: Record<string, string | number | undefined> = {},
+  revalidate = 60,
+): Promise<T> {
+  const url = new URL(BASE + path);
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== "") url.searchParams.set(k, String(v));
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), {
+      headers: { "x-cg-pro-api-key": apiKey(), accept: "application/json" },
+      next: { revalidate },
+    });
+  } catch {
+    throw new ApiError(502, "network_error", "Could not reach CoinGecko.");
+  }
+
+  if (res.status === 401 || res.status === 403) {
+    throw new ApiError(res.status, "unauthorized", "CoinGecko rejected the API key for this plan.");
+  }
+  if (res.status === 404) {
+    throw new ApiError(404, "not_found", "CoinGecko has no record for that address on Solana.");
+  }
+  if (res.status === 429) {
+    throw new ApiError(429, "rate_limited", "CoinGecko rate limit reached. Try again in a moment.");
+  }
+  if (!res.ok) {
+    throw new ApiError(res.status, "upstream_error", `CoinGecko returned ${res.status}.`);
+  }
+  return (await res.json()) as T;
+}
+
+/* ------------------------------------------------------------------ types */
+
+export interface TokenInfo {
+  address: string;
+  name: string;
+  symbol: string;
+  imageUrl: string | null;
+  coingeckoCoinId: string | null;
+  priceUsd: number | null;
+  change24hPct?: number | null;
+  fdvUsd: number | null;
+  marketCapUsd: number | null;
+  volume24hUsd: number | null;
+  totalSupply: number | null;
+}
+
+export interface TradeRow {
+  kind: "buy" | "sell";
+  ts: number;
+  wallet: string;
+  volumeUsd: number;
+  poolDex: string;
+  anomalous: boolean;
+}
+
+export interface HolderPoint {
+  ts: number;
+  count: number;
+}
+
+export interface TopHoldersData {
+  top10Pct: number | null;
+  holders: { rank: number; address: string; label: string | null; percentage: number }[];
+}
+
+export interface WalletHolding {
+  address: string;
+  symbol: string;
+  name: string;
+  tokenType: string;
+  balance: number;
+  priceUsd: number | null;
+  valueUsd: number;
+  change24hPct: number | null;
+  coingeckoCoinId: string | null;
+}
+
+export interface WalletBalances {
+  wallet: string;
+  totalValueUsd: number;
+  totalHoldings: number;
+  holdings: WalletHolding[];
+}
+
+export interface PoolToken {
+  address: string;
+  symbol: string;
+  name: string;
+  priceUsd: number | null;
+  change24hPct: number | null;
+  volume24hUsd: number | null;
+  poolAddress: string;
+}
+
+/* ------------------------------------------------------------------ toast */
+
+function num(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function str(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/* -------------------------------------------------------------- endpoints */
+
+/** GET /onchain/networks/solana/tokens/{address} */
+export async function getTokenInfo(address: string): Promise<TokenInfo> {
+  const body = await cgGet<{
+    data: { attributes: Record<string, unknown> };
+  }>(`/onchain/networks/solana/tokens/${address}`, {}, 60);
+
+  const a = body.data.attributes as Record<string, any>;
+  return {
+    address,
+    name: String(a.name ?? "Unknown token"),
+    symbol: String(a.symbol ?? "?"),
+    imageUrl: str(a.image_url),
+    coingeckoCoinId: str(a.coingecko_coin_id),
+    priceUsd: num(a.price_usd),
+    fdvUsd: num(a.fdv_usd),
+    marketCapUsd: num(a.market_cap_usd),
+    volume24hUsd: num(a.volume_usd?.h24),
+    totalSupply: num(a.normalized_total_supply ?? a.total_supply),
+  };
+}
+
+/** GET /onchain/networks/solana/tokens/multi/{addresses} — one call for many tokens. */export async function getTokensMulti(addresses: string[]): Promise<Map<string, TokenInfo>> {
+  const out = new Map<string, TokenInfo>();
+  if (addresses.length === 0) return out;
+
+  try {
+    const body = await cgGet<{ data?: { attributes: Record<string, any> }[] }>(
+      `/onchain/networks/solana/tokens/multi/${addresses.join(",")}`,
+      {},
+      120,
+    );
+    for (const item of body.data ?? []) {
+      const a = item.attributes as Record<string, any>;
+      const address = String(a.address ?? "");
+      if (!address) continue;
+      out.set(address, {
+        address,
+        name: String(a.name ?? "Unknown token"),
+        symbol: String(a.symbol ?? "?"),
+        imageUrl: str(a.image_url),
+        coingeckoCoinId: str(a.coingecko_coin_id),
+        priceUsd: num(a.price_usd),
+        fdvUsd: num(a.fdv_usd),
+        marketCapUsd: num(a.market_cap_usd),
+        volume24hUsd: num(a.volume_usd?.h24),
+        totalSupply: num(a.normalized_total_supply ?? a.total_supply),
+      });
+    }
+  } catch (err) {
+    // Icons are cosmetic; a multi lookup failure should not break the bag view.
+    if (!(err instanceof ApiError)) throw err;
+  }
+  return out;
+}
+
+/**
+ * GET /onchain/networks/solana/tokens/{address}/trades
+ *
+ * CoinGecko returns at most the 300 most recent trades. Filtering to trades of
+ * at least $100 stretches that window from minutes to hours (up to ~1 day for
+ * mid-cap tokens), which is what the wallet-based wash signal needs.
+ */
+export async function getTrades(address: string, minVolumeUsd = 100): Promise<TradeRow[]> {
+  const body = await cgGet<{ data?: Record<string, any>[] }>(
+    `/onchain/networks/solana/tokens/${address}/trades`,
+    { trade_volume_in_usd_greater_than: minVolumeUsd },
+    60,
+  );
+  const rows = body.data ?? [];
+  return rows.map((row) => {
+    const a = row.attributes as Record<string, any>;
+    return {
+      kind: a.kind === "sell" ? "sell" : "buy",
+      ts: Date.parse(a.block_timestamp),
+      wallet: String(a.tx_from_address ?? ""),
+      volumeUsd: num(a.volume_in_usd) ?? 0,
+      poolDex: String(a.pool_dex ?? ""),
+      anomalous: Boolean(a.is_anomalous),
+    };
+  });
+}
+
+/** GET /onchain/networks/solana/tokens/{address}/holders_chart */
+export async function getHoldersChart(address: string, days = 7): Promise<HolderPoint[]> {
+  try {
+    const body = await cgGet<{ data: { attributes: { token_holders_list: [string, number][] } } }>(
+      `/onchain/networks/solana/tokens/${address}/holders_chart`,
+      { days },
+      300,
+    );
+    const list = body.data.attributes.token_holders_list ?? [];
+    return list.map(([ts, count]) => ({ ts: Date.parse(ts), count: Number(count) }));
+  } catch (err) {
+    // A young token can have no holder history yet; the score degrades instead
+    // of failing the whole response.
+    if (err instanceof ApiError && (err.status === 404 || err.status === 400)) return [];
+    throw err;
+  }
+}
+
+/** GET /onchain/networks/solana/tokens/{address}/top_holders */
+export async function getTopHolders(address: string): Promise<TopHoldersData> {
+  try {
+    const body = await cgGet<{
+      data: { attributes: { holders?: Record<string, any>[] } };
+    }>(`/onchain/networks/solana/tokens/${address}/top_holders`, {}, 300);
+
+    const raw = body.data.attributes.holders ?? [];
+    const holders = raw.map((h) => ({
+      rank: Number(h.rank),
+      address: String(h.address),
+      label: str(h.label),
+      percentage: num(h.percentage) ?? 0,
+    }));
+    const top10Pct = holders.length
+      ? holders.slice(0, 10).reduce((sum, h) => sum + h.percentage, 0)
+      : null;
+    return { top10Pct, holders: holders.slice(0, 10) };
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
+      return { top10Pct: null, holders: [] };
+    }
+    throw err;
+  }
+}
+
+/** GET /onchain/wallets/{address}/balances?networks=solana */
+export async function getWalletBalances(wallet: string): Promise<WalletBalances> {
+  const body = await cgGet<{ data: { attributes: Record<string, any> } }>(
+    `/onchain/wallets/${wallet}/balances`,
+    { networks: "solana" },
+    60,
+  );
+  const a = body.data.attributes;
+  const holdings: WalletHolding[] = (a.balances ?? []).map((b: Record<string, any>) => ({
+    address: String(b.address),
+    symbol: String(b.symbol ?? "?"),
+    name: String(b.name ?? ""),
+    tokenType: String(b.token_type ?? "spl"),
+    balance: num(b.balance) ?? 0,
+    priceUsd: num(b.price_usd),
+    valueUsd: num(b.value_usd) ?? 0,
+    change24hPct: num(b.h24_price_change_percentage),
+    coingeckoCoinId: str(b.coingecko_coin_id),
+  }));
+
+  return {
+    wallet,
+    totalValueUsd: num(a.total_value_usd) ?? 0,
+    totalHoldings: num(a.total_holdings) ?? holdings.length,
+    holdings,
+  };
+}
+
+/** GET /onchain/networks/solana/trending_pools */
+export async function getTrendingPools(limit = 12): Promise<PoolToken[]> {
+  const body = await cgGet<{ data?: Record<string, any>[] }>(
+    `/onchain/networks/solana/trending_pools`,
+    { page: 1 },
+    120,
+  );
+  const pools = body.data ?? [];
+  const seen = new Set<string>();
+  const out: PoolToken[] = [];
+
+  for (const pool of pools) {
+    const a = pool.attributes as Record<string, any>;
+    const base = pool.relationships?.base_token?.data?.id as string | undefined;
+    if (!base) continue;
+    const address = base.replace(/^solana_/, "");
+    if (seen.has(address)) continue;
+    seen.add(address);
+
+    // Pool attributes give us the pool's name as "BONK / SOL"; the token symbol
+    // itself lives on the token endpoint, so derive it from the pair name.
+    const pairName = String(a.name ?? "");
+    const symbol = pairName.split("/")[0].trim();
+
+    out.push({
+      address,
+      symbol: symbol || "?",
+      name: pairName || symbol,
+      priceUsd: num(a.base_token_price_usd),
+      change24hPct: num(a.price_change_percentage?.h24),
+      volume24hUsd: num(a.volume_usd?.h24),
+      poolAddress: String(a.address ?? ""),
+    });
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/** GET /onchain/search/pools — used to turn "bonk" or "wif" into a mint address. */
+export async function searchPools(query: string): Promise<PoolToken[]> {
+  const body = await cgGet<{ data?: Record<string, any>[] }>(
+    `/onchain/search/pools`,
+    { query, network: "solana", page: 1 },
+    300,
+  );
+  const pools = body.data ?? [];
+  return pools.map((pool) => {
+    const a = pool.attributes as Record<string, any>;
+    const pairName = String(a.name ?? "");
+    const symbol = pairName.split("/")[0].trim();
+    return {
+      address: String(pool.relationships?.base_token?.data?.id ?? "").replace(/^solana_/, ""),
+      symbol,
+      name: pairName,
+      priceUsd: num(a.base_token_price_usd),
+      change24hPct: num(a.price_change_percentage?.h24),
+      volume24hUsd: num(a.volume_usd?.h24),
+      poolAddress: String(a.address ?? ""),
+    };
+  });
+}
+
+/** GET /coins/markets — 24h change and market cap for a known CoinGecko coin id. */
+export async function getCoinMarket(coinId: string): Promise<{
+  priceUsd: number | null;
+  change24hPct: number | null;
+  marketCapUsd: number | null;
+  volume24hUsd: number | null;
+  imageUrl: string | null;
+} | null> {
+  try {
+    const body = await cgGet<Record<string, any>[]>(
+      `/coins/markets`,
+      { vs_currency: "usd", ids: coinId, price_change_percentage: "24h" },
+      120,
+    );
+    const row = body[0];
+    if (!row) return null;
+    return {
+      priceUsd: num(row.current_price),
+      change24hPct: num(row.price_change_percentage_24h),
+      marketCapUsd: num(row.market_cap),
+      volume24hUsd: num(row.total_volume),
+      imageUrl: str(row.image),
+    };
+  } catch {
+    // Market decoration is optional; the onchain numbers carry the score.
+    return null;
+  }
+}
+
+const BASE58_MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+export function looksLikeSolanaAddress(value: string): boolean {
+  return BASE58_MINT.test(value.trim());
+}
+
+/** Accepts a mint address or a ticker/name and returns a mint address. */
+export async function resolveTokenAddress(query: string): Promise<string> {
+  const q = query.trim();
+  if (!q) throw new ApiError(400, "empty_query", "Paste a Solana token address or type a ticker like BONK.");
+  if (looksLikeSolanaAddress(q)) return q;
+
+  const pools = (await searchPools(q)).filter((p) => p.address);
+  const lower = q.toLowerCase();
+  const match =
+    pools.find((p) => p.symbol.toLowerCase() === lower) ??
+    pools.find((p) => p.symbol.toLowerCase().startsWith(lower)) ??
+    pools.find((p) => p.name.toLowerCase().includes(lower));
+
+  if (!match) {
+    throw new ApiError(404, "token_not_found", `Couldn't find a Solana token called "${q}". Try pasting its mint address.`);
+  }
+  return match.address;
+}

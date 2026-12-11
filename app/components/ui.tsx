@@ -1,0 +1,91 @@
+"use client";
+
+import { Minus, TrendingDown, TrendingUp } from "lucide-react";
+import type { Band, Direction } from "@/lib/score";
+
+export const BAND_STYLE: Record<Band, { text: string; bg: string; border: string; dot: string; arc: string }> = {
+  strong: { text: "text-fresh", bg: "bg-fresh/10", border: "border-fresh/30", dot: "bg-fresh", arc: "#B8F53B" },
+  mixed: { text: "text-amberish", bg: "bg-amberish/10", border: "border-amberish/30", dot: "bg-amberish", arc: "#FFB020" },
+  recycled: { text: "text-dangerish", bg: "bg-dangerish/10", border: "border-dangerish/30", dot: "bg-dangerish", arc: "#FF5A5F" },
+  unknown: { text: "text-slate-400", bg: "bg-white/5", border: "border-white/10", dot: "bg-slate-400", arc: "#64748B" },
+};
+
+export function BandBadge({ band, label }: { band: Band; label: string }) {
+  const style = BAND_STYLE[band];
+  return (
+    <span
+      className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${style.bg} ${style.border} ${style.text}`}
+    >
+      <span className={`h-1.5 w-1.5 rounded-full ${style.dot}`} />
+      {label}
+    </span>
+  );
+}
+
+export function TrendPill({ direction, delta }: { direction: Direction; delta: number }) {
+  const up = direction === "up";
+  const down = direction === "down";
+  const Icon = up ? TrendingUp : down ? TrendingDown : Minus;
+  const tone = up ? "text-fresh" : down ? "text-dangerish" : "text-slate-400";
+  const text = up ? `↑ ${delta.toFixed(1)}` : down ? `↓ ${Math.abs(delta).toFixed(1)}` : "→ flat";
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-xs font-semibold tabular-nums ${tone}`}
+      title="Trend compares the recent half of the trade window with the earlier half"
+    >
+      <Icon size={13} strokeWidth={2.4} />
+      {text}
+    </span>
+  );
+}
+
+export function MetricBar({
+  label,
+  value,
+  display,
+  hint,
+  color,
+  scaleMax = 100,
+}: {
+  label: string;
+  value: number | null;
+  display: string;
+  hint: string;
+  color: string;
+  scaleMax?: number;
+}) {
+  const pct = value === null ? 0 : Math.max(2, Math.min(100, (Math.abs(value) / scaleMax) * 100));
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="text-sm font-medium text-slate-200">{label}</span>
+        <span className="font-mono text-sm tabular-nums text-white">{display}</span>
+      </div>
+      <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-white/8">
+        <div
+          className="h-full rounded-full transition-all duration-500"
+          style={{ width: `${pct}%`, backgroundColor: color }}
+        />
+      </div>
+      <p className="mt-1.5 text-xs leading-relaxed text-muted">{hint}</p>
+    </div>
+  );
+}
+
+export function Skeleton({ className = "" }: { className?: string }) {
+  return (
+    <div
+      className={`animate-pulse rounded-xl bg-gradient-to-r from-white/5 via-white/10 to-white/5 bg-[length:800px_100%] ${className}`}
+    />
+  );
+}
+
+export function Spinner({ size = 16 }: { size?: number }) {
+  return (
+    <span
+      className="inline-block animate-spin rounded-full border-2 border-current border-t-transparent"
+      style={{ width: size, height: size }}
+      aria-hidden
+    />
+  );
+}

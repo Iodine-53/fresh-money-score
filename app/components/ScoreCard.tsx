@@ -1,0 +1,320 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  Info,
+  Share2,
+  Zap,
+} from "lucide-react";
+import type { ScoreResponse } from "./api-types";
+import type { Band } from "@/lib/score";
+import { BAND_COPY } from "@/lib/score";
+import {
+  formatPct,
+  formatPrice,
+  formatSharePct,
+  formatUsdCompact,
+  formatWindow,
+  shortAddress,
+} from "@/lib/format";
+import { BAND_STYLE, BandBadge, MetricBar, TrendPill } from "./ui";
+
+function ScoreRing({ score, band }: { score: number | null; band: Band }) {
+  const size = 184;
+  const stroke = 11;
+  const radius = (size - stroke) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const progress = score === null ? 0 : Math.max(0, Math.min(100, score)) / 100;
+
+  return (
+    <div className="relative grid shrink-0 place-items-center" style={{ width: size, height: size }}>
+      <svg width={size} height={size} className="-rotate-90" aria-hidden>
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke="rgba(255,255,255,0.07)"
+          strokeWidth={stroke}
+        />
+        <circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          fill="none"
+          stroke={BAND_STYLE[band].arc}
+          strokeWidth={stroke}
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={circumference * (1 - progress)}
+          style={{ transition: "stroke-dashoffset 900ms cubic-bezier(.2,.7,.2,1)" }}
+        />
+      </svg>
+      <div className="absolute inset-0 grid place-content-center text-center">
+        <span className="text-[54px] font-semibold leading-none tabular-nums tracking-tight">
+          {score ?? "–"}
+        </span>
+        <span className="mt-1.5 text-[10px] uppercase tracking-[0.24em] text-muted">of 100</span>
+      </div>
+    </div>
+  );
+}
+
+function CopyButton({
+  value,
+  label,
+  icon,
+  variant = "ghost",
+}: {
+  value: string;
+  label: string;
+  icon?: "copy" | "link";
+  variant?: "ghost" | "solid";
+}) {
+  const [copied, setCopied] = useState(false);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      const el = document.createElement("textarea");
+      el.value = value;
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand("copy");
+      document.body.removeChild(el);
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1800);
+  }
+
+  const base =
+    "inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold transition-colors";
+  const styles =
+    variant === "solid"
+      ? "bg-fresh text-black hover:bg-[#a6e52a]"
+      : "border border-ink-600 bg-ink-800 text-slate-200 hover:border-ink-600 hover:bg-ink-700";
+
+  return (
+    <button type="button" onClick={copy} className={`${base} ${styles}`} title={value}>
+      {copied ? <Check size={15} /> : icon === "link" ? <ExternalLink size={15} /> : <Copy size={15} />}
+      {copied ? "Copied" : label}
+    </button>
+  );
+}
+
+function WhyPanel({ data }: { data: ScoreResponse }) {
+  const [open, setOpen] = useState(false);
+  const m = data.score.metrics;
+
+  // Deep link: /?why=1 opens the breakdown (used for sharing and screenshots).
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("why") === "1") setOpen(true);
+  }, []);
+
+  const rows = data.score.confidence === "low" && m.trades < 10;
+
+  return (
+    <div className="mt-7 border-t border-white/8 pt-5">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-3 text-left"
+      >
+        <span className="flex items-center gap-2 text-sm font-semibold text-slate-200">
+          <Info size={15} className="text-muted" />
+          Why this score?
+        </span>
+        <span className="flex items-center gap-1.5 text-xs text-muted">
+          {open ? "Hide" : "Show the numbers"}
+          <ChevronDown
+            size={16}
+            className={`transition-transform duration-200 ${open ? "rotate-180" : ""}`}
+          />
+        </span>
+      </button>
+
+      {open && (
+        <div className="mt-5 animate-fade-up space-y-6">
+          <div className="grid gap-5 sm:grid-cols-3">
+            <MetricBar
+              label="New money"
+              value={m.newMoneyPct}
+              display={formatSharePct(m.newMoneyPct)}
+              hint="Share of buy volume from wallets that bought and never sold back inside the window."
+              color="#B8F53B"
+            />
+            <MetricBar
+              label="Recycled / wash activity"
+              value={m.recycledPct}
+              display={formatSharePct(m.recycledPct)}
+              hint="Volume from wallets that both bought and sold the same token — round-trip trading, not new demand."
+              color="#FF5A5F"
+            />
+            <MetricBar
+              label="7d holder growth"
+              value={m.holderGrowthPct}
+              display={formatPct(m.holderGrowthPct)}
+              hint={
+                m.holderCountStart !== null && m.holderCountEnd !== null
+                  ? `${m.holderCountStart.toLocaleString("en-US")} → ${m.holderCountEnd.toLocaleString("en-US")} holders.`
+                  : "CoinGecko has no holder history for this token yet."
+              }
+              color="#60A5FA"
+              scaleMax={10}
+            />
+          </div>
+
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-3 rounded-2xl border border-white/8 bg-black/25 p-4 text-xs sm:grid-cols-3">
+            <div>
+              <dt className="text-muted">Trade window</dt>
+              <dd className="mt-0.5 font-mono text-slate-200">
+                {formatWindow(m.windowHours)} · {m.trades} trades ≥ {formatUsdCompact(m.minTradeSizeUsd)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">Wallets in window</dt>
+              <dd className="mt-0.5 font-mono text-slate-200">
+                {m.uniqueBuyers} buyers / {m.uniqueSellers} sellers
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">Round-trip wallets</dt>
+              <dd className="mt-0.5 font-mono text-slate-200">
+                {m.roundTripWallets} wallets
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">Net buy pressure</dt>
+              <dd className="mt-0.5 font-mono text-slate-200">
+                {m.netBuyVolumeUsd >= 0 ? "+" : "−"}
+                {formatUsdCompact(Math.abs(m.netBuyVolumeUsd))}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">Top-10 holders</dt>
+              <dd className="mt-0.5 font-mono text-slate-200">
+                {m.top10ConcentrationPct === null ? "—" : `${m.top10ConcentrationPct.toFixed(1)}% of supply`}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-muted">Data confidence</dt>
+              <dd className="mt-0.5 font-mono capitalize text-slate-200">{data.score.confidence}</dd>
+            </div>
+          </dl>
+
+          {rows && (
+            <p className="text-xs leading-relaxed text-amberish">
+              Only {m.trades} qualifying trades landed in this window, so treat the score as a sketch
+              rather than a read.
+            </p>
+          )}
+
+          <p className="text-xs leading-relaxed text-muted">
+            Score = 45% new money + 30% cleanliness (100 − recycled) + 25% 7-day holder growth, minus a
+            small penalty when the top 10 wallets hold most of the supply. Trend compares the recent
+            half of the window with the earlier half. Raw inputs:{" "}
+            <span className="text-slate-300">CoinGecko Onchain</span> token trades, holders chart and
+            top holders.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: string }) {
+  const { token, score } = data;
+  const band = BAND_COPY[score.band];
+  const shareUrl = `${origin}/?token=${token.address}`;
+  const blinkUrl = `${origin}/api/actions/fresh-money?token=${token.address}`;
+  const change = token.change24hPct ?? null;
+
+  return (
+    <article className="overflow-hidden rounded-3xl border border-ink-700 bg-ink-850/80 shadow-card backdrop-blur">
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/5 p-6 sm:p-7">
+        <div className="flex items-center gap-3">
+          {token.imageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={token.imageUrl}
+              alt=""
+              width={44}
+              height={44}
+              className="h-11 w-11 rounded-full border border-white/10 bg-ink-800 object-cover"
+            />
+          ) : (
+            <div className="grid h-11 w-11 place-items-center rounded-full border border-white/10 bg-ink-800 text-sm font-bold">
+              {token.symbol.slice(0, 2).toUpperCase()}
+            </div>
+          )}
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-lg font-semibold leading-tight">{token.symbol}</h2>
+              <span className="rounded-md bg-white/5 px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted">
+                Solana
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-muted">
+              {token.name} · {shortAddress(token.address, 4)}
+            </p>
+          </div>
+        </div>
+
+        <div className="text-right">
+          <p className="font-mono text-base tabular-nums text-white">{formatPrice(token.priceUsd)}</p>
+          <p
+            className={`text-xs font-semibold tabular-nums ${
+              change === null ? "text-muted" : change >= 0 ? "text-fresh" : "text-dangerish"
+            }`}
+          >
+            {change === null ? "24h —" : `${formatPct(change)} 24h`}
+          </p>
+        </div>
+      </div>
+
+      <div className="p-6 sm:p-7">
+        <div className="flex flex-col items-start gap-7 sm:flex-row sm:items-center sm:gap-8">
+          <ScoreRing score={score.score} band={score.band} />
+
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] uppercase tracking-[0.26em] text-muted">Fresh Money Score</p>
+
+            <div className="mt-2 flex flex-wrap items-center gap-2.5">
+              <BandBadge band={score.band} label={band.label} />
+              <TrendPill direction={score.trend.direction} delta={score.trend.delta} />
+            </div>
+
+            <p className="mt-4 text-[15px] leading-relaxed text-slate-200">{score.story}</p>
+            <p className="mt-2 text-xs leading-relaxed text-muted">{score.trend.label}.</p>
+          </div>
+        </div>
+
+        <WhyPanel data={data} />
+
+        <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t border-white/8 pt-5">
+          <CopyButton value={shareUrl} label="Share" icon="copy" variant="solid" />
+          <CopyButton value={blinkUrl} label="Copy Blink URL" icon="link" />
+          <a
+            href={blinkUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-2 rounded-xl border border-ink-600 bg-ink-800 px-3.5 py-2 text-sm font-semibold text-slate-200 transition-colors hover:bg-ink-700"
+          >
+            <Zap size={15} className="text-fresh" />
+            Open Blink
+          </a>
+          <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-muted">
+            <Share2 size={12} />
+            Blink-ready: paste this card into X or Phantom
+          </span>
+        </div>
+      </div>
+    </article>
+  );
+}
