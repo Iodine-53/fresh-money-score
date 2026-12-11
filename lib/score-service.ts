@@ -114,7 +114,7 @@ async function firstTimeFor(trades: TradeRow[], address: string): Promise<Map<st
 }
 
 /** Activity map for the smart-money read: the top 20 buyers by volume. Empty when there is nothing to check. */
-async function activityFor(trades: TradeRow[]): Promise<Map<string, boolean | null>> {
+async function activityFor(trades: TradeRow[]): Promise<Map<string, number | null>> {
   if (trades.length === 0) return new Map();
   const windowStartMs = Math.min(...trades.map((t) => t.ts));
   if (!Number.isFinite(windowStartMs)) return new Map();
