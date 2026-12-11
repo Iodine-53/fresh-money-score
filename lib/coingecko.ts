@@ -220,7 +220,10 @@ export async function getTrades(address: string, minVolumeUsd = 100): Promise<Tr
   );
   const rows = body.data ?? [];
   return rows
-    .map((row) => {
+    // Return type annotated: without it, the .filter() below breaks the
+    // contextual typing and `kind` widens to string, which fails the build
+    // (both the 4bebb70b and c9f8f5f deploys died on exactly this).
+    .map((row): TradeRow => {
       const a = row.attributes as Record<string, any>;
       const isBuy = a.kind !== "sell";
       return {
