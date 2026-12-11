@@ -48,6 +48,7 @@ export async function scoreToken(address: string): Promise<TokenScorePayload> {
     top10Pct: top.top10Pct,
     symbol: token.symbol,
     firstTime: await firstTimeFor(trades, address),
+    priceUsd: token.priceUsd,
   });
 
   return { token, score, computedAt: new Date().toISOString() };

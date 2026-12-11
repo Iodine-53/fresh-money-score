@@ -24,6 +24,10 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
 - **"Why this score?"** — collapsed by default, showing the three plain metrics: **New money %**,
   **Recycled / wash activity %**, and **7-day holder growth %**, plus the trade window, wallet counts
   and top-10 concentration.
+- **People Check** — three reads on the holders, from the same trade window: how many are
+  **underwater** (and the break-even wall they need to sell without a loss), the **median hold**
+  between buying and selling, and what the **first-hour (genesis) buyers** did — still holding or
+  already out.
 - **My Bag** — connect a wallet (Phantom / Solflare) or paste any Solana address (there is a
   one-click sample wallet) to score the biggest non-stablecoin position in that wallet.
 - **Share / Blink** — copies a shareable link, and the app is a **Solana Action (Blink)** endpoint
@@ -65,7 +69,7 @@ git-ignored.
 
 | Route | What it returns |
 |---|---|
-| `GET /api/score?token=<mint or ticker>` | Token metadata + score, band, trend, metrics, story |
+| `GET /api/score?token=<mint or ticker>` | Token metadata + score, band, trend, metrics, story, and the People Check |
 | `GET /api/my-bag?wallet=<address>` | Wallet total, non-stable holdings, and the score of the biggest position |
 | `GET /api/trending` | Trending Solana base tokens from trending pools (the chips) |
 | `GET /api/actions/fresh-money?token=<mint>` | Solana Actions metadata (`type: "action"`) |
@@ -113,7 +117,33 @@ All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
 6. **Trend (↑/→/↓)** — the same new-money / recycled math on the **recent half** of the window vs
    the **earlier half**; a ≥5-point swing sets the arrow.
 7. **Confidence** — `high` with ≥100 trades and holder history, `medium` with ≥30, otherwise `low`.
-   Below 5 trades the score is withheld (`null`) rather than guessed, and the story says so.
+   Below 30 trades the score is withheld (`null`) rather than guessed, and the story says so.
+
+## People Check
+
+Same 300-trade window as the score, but about the holders instead of the price. Each trade
+carries its executed price (`price_to_in_usd` for buys, `price_from_in_usd` for sells) and the
+tokens moved, so per wallet we know its average entry price, its net holding (bought minus
+sold), and its first buy → first sell times.
+
+1. **Underwater** — among wallets that bought more than they sold in the window (current
+   holders, as far as the window can see) with a known average entry price: the share whose
+   entry is above the current price, the share of their buy volume, and the **break-even wall**
+   (their volume-weighted average entry — the price the token must reach for them to sell
+   without a loss). Underwater holders are waiting to sell at breakeven, so a high share is
+   overhead supply sitting above the price.
+2. **Musical chairs** — the **median** minutes from a wallet's first buy to its first sell after
+   it (median, not mean, so one diamond hand cannot hide a hundred flippers), and the share of
+   buyers who sold after buying. Needs at least 3 wallets that sold to report a median.
+3. **Genesis buyers** — wallets whose first buy landed in the **first hour of the window**:
+   how many, how much they bought, and the share still holding. When holder history confirms
+   the window starts near launch, the card says "Launch hour"; otherwise it says "First hour in
+   view", because for an older token the window's first hour is not the token's first hour.
+
+**Limits.** "Holders" means net buyers inside the window — a wallet that bought before the
+window is invisible. The underwater read needs the current price and per-trade prices; when
+either is missing it reports nothing rather than guessing. The first-hour read is only the
+launch hour for tokens young enough that the window covers their life.
 
 **Honest limits.** A wallet that bought and sold is *statistically* a round-trip, not proven wash
 trading — market makers look the same from the outside, which is why the app says "recycled / wash
@@ -172,7 +202,7 @@ app/
   components/
     Dashboard.tsx              # page state, token loading, layout, footer
     TokenSearch.tsx            # search + popular/trending chips
-    ScoreCard.tsx              # hero score, band, trend, story, "Why this score?", share/blink
+    ScoreCard.tsx              # hero score, band, trend, story, "Why this score?", People Check, share/blink
     BagPanel.tsx               # My Bag: connect / paste / sample wallet
     WalletButton.tsx           # client-only WalletMultiButton
     ui.tsx                     # badge, trend pill, metric bar, skeletons
@@ -185,7 +215,7 @@ app/
   actions.json/route.ts        # Blink registry
 lib/
   coingecko.ts                 # server-only API client + response mapping
-  score.ts                     # pure scoring engine (window stats, trend, story)
+  score.ts                     # pure scoring engine (window stats, trend, story, People Check)
   score-service.ts             # token → score orchestration
   format.ts                    # number/price/percent formatting
 ```

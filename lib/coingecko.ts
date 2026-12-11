@@ -83,6 +83,18 @@ export interface TradeRow {
   volumeUsd: number;
   poolDex: string;
   anomalous: boolean;
+  /**
+   * Token price in USD at this trade: price_to_in_usd for buys (the token is
+   * what the trader receives), price_from_in_usd for sells (the token is what
+   * the trader sends). Null when the API omits it.
+   */
+  priceUsd: number | null;
+  /**
+   * Tokens moved: received on a buy, sent on a sell. 0 when the API omits it.
+   * Used to work out whether a wallet still holds the token (bought more
+   * than it sold) and its average entry price.
+   */
+  tokenAmount: number;
 }
 
 export interface HolderPoint {
@@ -210,13 +222,16 @@ export async function getTrades(address: string, minVolumeUsd = 100): Promise<Tr
   return rows
     .map((row) => {
       const a = row.attributes as Record<string, any>;
+      const isBuy = a.kind !== "sell";
       return {
-        kind: a.kind === "sell" ? "sell" : "buy",
+        kind: isBuy ? "buy" : "sell",
         ts: Date.parse(a.block_timestamp),
         wallet: String(a.tx_from_address ?? ""),
         volumeUsd: num(a.volume_in_usd) ?? 0,
         poolDex: String(a.pool_dex ?? ""),
         anomalous: Boolean(a.is_anomalous),
+        priceUsd: num(isBuy ? a.price_to_in_usd : a.price_from_in_usd),
+        tokenAmount: num(isBuy ? a.to_token_amount : a.from_token_amount) ?? 0,
       };
     })
     // A bad timestamp would poison every downstream time computation (window

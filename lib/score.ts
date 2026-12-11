@@ -46,6 +46,36 @@ export interface ScoreResult {
   story: string;
   confidence: Confidence;
   components: { freshMoney: number | null; cleanliness: number | null; holderGrowth: number | null };
+  people: PeopleCheck | null;
+}
+
+/**
+ * The People Check — what the holders are doing, not what the price is doing.
+ * Every number comes from the same 300-trade window as the score, so it is a
+ * read on that window, not on the token's whole history. A field is null when
+ * the window cannot measure it.
+ */
+export interface PeopleCheck {
+  /** Holders (net buyers in the window) with a known average buy price. */
+  holdersCount: number;
+  /** % of those holders whose average buy price is above the current price. */
+  underwaterHoldersPct: number | null;
+  /** % of those holders' buy volume that is underwater. */
+  underwaterVolumePct: number | null;
+  /** Volume-weighted average buy price of the underwater holders — the price the token must reach for them to break even. Null when nobody is underwater. */
+  breakEvenWallUsd: number | null;
+  /** Median minutes from a wallet's first buy to its first sell after it. Null when fewer than 3 wallets sold after buying. */
+  medianHoldMinutes: number | null;
+  /** % of buyers who sold at least once after buying in the window. */
+  sellersPct: number | null;
+  /** Wallets whose first buy landed in the first hour of the window. */
+  genesisBuyers: number;
+  /** % of those first-hour buyers still holding (bought more than they sold). Null when there are no first-hour buyers. */
+  genesisStillHoldingPct: number | null;
+  /** Buy volume of the first-hour buyers. */
+  genesisBuyVolumeUsd: number;
+  /** True when holder history confirms the window starts near the token's launch, so "first hour" means the launch hour rather than just the first hour we can see. */
+  genesisIsLaunchHour: boolean;
 }
 
 const MIN_TRADES_FOR_SCORE = 30;
@@ -213,6 +243,176 @@ function firstTimeShare(
   return (ftVol / buyVol) * 100;
 }
 
+function median(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/** Executed token price for a trade: the API's per-trade price when present, else volume / tokens moved. */
+function tradePrice(t: TradeRow): number | null {
+  if (t.priceUsd !== null && Number.isFinite(t.priceUsd) && t.priceUsd > 0) return t.priceUsd;
+  if (t.tokenAmount > 0 && t.volumeUsd > 0) return t.volumeUsd / t.tokenAmount;
+  return null;
+}
+
+/**
+ * The People Check, from the same trade window as the score.
+ *
+ * - Underwater: among wallets that bought more than they sold in the window
+ *   (current holders, as far as the window can see), how many paid more than
+ *   the token is worth now — those holders are waiting to sell at breakeven.
+ * - Musical chairs: how long wallets hold between buying and selling.
+ * - Genesis: the wallets whose first buy landed in the first hour of the
+ *   window, and how many of them are still holding.
+ */
+export function analyzePeople(
+  trades: TradeRow[],
+  holders: HolderPoint[],
+  priceUsd: number | null,
+): PeopleCheck | null {
+  if (trades.length === 0) return null;
+  // Buys precede sells at equal timestamps so a same-block buy→sell flip
+  // still counts as a (zero-minute) hold instead of being skipped.
+  const sorted = [...trades].sort(
+    (a, b) => a.ts - b.ts || (a.kind === b.kind ? 0 : a.kind === "buy" ? -1 : 1),
+  );
+  const windowStart = sorted[0].ts;
+
+  interface WalletAgg {
+    buyVolume: number;
+    buyAmount: number;
+    sellAmount: number;
+    costSum: number;
+    costAmountSum: number;
+    firstBuyTs: number | null;
+    firstSellAfterBuyTs: number | null;
+  }
+  const wallets = new Map<string, WalletAgg>();
+  const aggFor = (wallet: string): WalletAgg => {
+    let agg = wallets.get(wallet);
+    if (!agg) {
+      agg = {
+        buyVolume: 0,
+        buyAmount: 0,
+        sellAmount: 0,
+        costSum: 0,
+        costAmountSum: 0,
+        firstBuyTs: null,
+        firstSellAfterBuyTs: null,
+      };
+      wallets.set(wallet, agg);
+    }
+    return agg;
+  };
+
+  for (const t of sorted) {
+    if (!t.wallet) continue;
+    const agg = aggFor(t.wallet);
+    if (t.kind === "buy") {
+      agg.buyVolume += t.volumeUsd;
+      agg.buyAmount += t.tokenAmount;
+      if (agg.firstBuyTs === null) agg.firstBuyTs = t.ts;
+      const price = tradePrice(t);
+      if (price !== null && t.tokenAmount > 0) {
+        agg.costSum += price * t.tokenAmount;
+        agg.costAmountSum += t.tokenAmount;
+      }
+    } else {
+      agg.sellAmount += t.tokenAmount;
+      if (agg.firstBuyTs !== null && agg.firstSellAfterBuyTs === null && t.ts >= agg.firstBuyTs) {
+        agg.firstSellAfterBuyTs = t.ts;
+      }
+    }
+  }
+
+  // Underwater: holders (net buyers) with a known average entry price.
+  let holdersCount = 0;
+  let underwaterHolders = 0;
+  let holdersBuyVolume = 0;
+  let underwaterBuyVolume = 0;
+  let wallCostSum = 0;
+  let wallVolumeSum = 0;
+  if (priceUsd !== null && priceUsd > 0) {
+    for (const agg of wallets.values()) {
+      const net = agg.buyAmount - agg.sellAmount;
+      if (net <= 0 || agg.costAmountSum <= 0) continue;
+      const avgBuy = agg.costSum / agg.costAmountSum;
+      holdersCount += 1;
+      holdersBuyVolume += agg.buyVolume;
+      if (avgBuy > priceUsd) {
+        underwaterHolders += 1;
+        underwaterBuyVolume += agg.buyVolume;
+        wallCostSum += avgBuy * agg.buyVolume;
+        wallVolumeSum += agg.buyVolume;
+      }
+    }
+  }
+  const underwaterHoldersPct = holdersCount > 0 ? (underwaterHolders / holdersCount) * 100 : null;
+  const underwaterVolumePct =
+    holdersBuyVolume > 0 ? (underwaterBuyVolume / holdersBuyVolume) * 100 : null;
+  const breakEvenWallUsd = wallVolumeSum > 0 ? wallCostSum / wallVolumeSum : null;
+
+  // Musical chairs: median buy→sell time, and how many buyers sold after buying.
+  const holdMinutes: number[] = [];
+  let buyers = 0;
+  let sellers = 0;
+  for (const agg of wallets.values()) {
+    if (agg.firstBuyTs === null) continue;
+    buyers += 1;
+    if (agg.firstSellAfterBuyTs !== null) {
+      sellers += 1;
+      holdMinutes.push((agg.firstSellAfterBuyTs - agg.firstBuyTs) / 60_000);
+    }
+  }
+  const medianHoldMinutes = holdMinutes.length >= 3 ? median(holdMinutes) : null;
+  const sellersPct = buyers > 0 ? (sellers / buyers) * 100 : null;
+
+  // Genesis: wallets whose first buy landed in the first hour of the window.
+  const genesisEnd = windowStart + 3_600_000;
+  let genesisBuyers = 0;
+  let genesisStillHolding = 0;
+  let genesisBuyVolumeUsd = 0;
+  for (const agg of wallets.values()) {
+    if (agg.firstBuyTs === null || agg.firstBuyTs > genesisEnd) continue;
+    genesisBuyers += 1;
+    genesisBuyVolumeUsd += agg.buyVolume;
+    if (agg.buyAmount - agg.sellAmount > 0) genesisStillHolding += 1;
+  }
+  const genesisStillHoldingPct =
+    genesisBuyers > 0 ? (genesisStillHolding / genesisBuyers) * 100 : null;
+
+  // Is the first hour the launch hour? Holder history starts at launch, so
+  // when its first point is within a day of the window start, the window
+  // almost certainly starts near launch. Two guards against false positives:
+  // the window must not start before the chart's first point (that means the
+  // token predates the 7-day chart), and that first point must be recent, not
+  // just the 7-day truncation. No holder history → do not claim it.
+  const holderStarts = holders
+    .filter((p) => Number.isFinite(p.ts) && Number.isFinite(p.count) && p.count > 0)
+    .map((p) => p.ts);
+  const minHolderTs = holderStarts.length > 0 ? Math.min(...holderStarts) : null;
+  const genesisIsLaunchHour =
+    minHolderTs !== null &&
+    windowStart >= minHolderTs &&
+    windowStart - minHolderTs <= 24 * 3_600_000 &&
+    Date.now() - minHolderTs < 6.5 * 24 * 3_600_000;
+
+  return {
+    holdersCount,
+    underwaterHoldersPct,
+    underwaterVolumePct,
+    breakEvenWallUsd,
+    medianHoldMinutes,
+    sellersPct,
+    genesisBuyers,
+    genesisStillHoldingPct,
+    genesisBuyVolumeUsd,
+    genesisIsLaunchHour,
+  };
+}
+
 export function buildScore(input: {
   trades: TradeRow[];
   holders: HolderPoint[];
@@ -224,6 +424,8 @@ export function buildScore(input: {
    * failed for that wallet (falls back to the in-window one-way read).
    */
   firstTime: Map<string, boolean | null>;
+  /** Current token price in USD, for the People Check's underwater read. Null when unknown. */
+  priceUsd: number | null;
 }): ScoreResult {
   const trades = [...input.trades].sort((a, b) => a.ts - b.ts);
   const stats = analyzeWindow(trades);
@@ -347,5 +549,6 @@ export function buildScore(input: {
       cleanliness: hasEnoughTrades ? clean : null,
       holderGrowth: growth.pct === null ? null : growthScore,
     },
+    people: analyzePeople(trades, input.holders, input.priceUsd),
   };
 }

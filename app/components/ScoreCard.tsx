@@ -226,6 +226,101 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
   );
 }
 
+function formatHold(minutes: number): string {
+  if (minutes < 1) return "<1 min";
+  const total = Math.round(minutes);
+  if (total < 60) return `${total} min`;
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
+function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
+  const p = data.score.people;
+  if (!p) return null;
+
+  return (
+    <div className="mt-7 border-t border-white/8 pt-5">
+      <p className="flex items-center gap-2 text-sm font-semibold text-slate-200">
+        <Info size={15} className="text-muted" />
+        People Check
+      </p>
+      <p className="mt-1 text-xs leading-relaxed text-muted">
+        Not the price — the people holding it. All three read the same trade window as the score.
+      </p>
+
+      <div className="mt-5 grid gap-5 sm:grid-cols-3">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Underwater</p>
+          {p.underwaterHoldersPct === null ? (
+            <p className="mt-2 text-sm leading-relaxed text-slate-300">
+              Not enough data to tell who is underwater yet.
+            </p>
+          ) : (
+            <>
+              <p className="mt-2 text-lg font-semibold leading-tight text-slate-100">
+                {formatSharePct(p.underwaterHoldersPct)} of holders underwater
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-muted">
+                {p.breakEvenWallUsd !== null
+                  ? `Break-even wall ${formatPrice(p.breakEvenWallUsd)} — the price this token must reach for them to sell without a loss.`
+                  : "No break-even wall to show."}{" "}
+                Of {p.holdersCount} holder{p.holdersCount === 1 ? "" : "s"} we can price
+                {p.underwaterVolumePct !== null ? ` · ${formatSharePct(p.underwaterVolumePct)} of their buy volume` : ""}.
+              </p>
+            </>
+          )}
+        </div>
+
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Musical chairs</p>
+          {p.medianHoldMinutes === null ? (
+            <p className="mt-2 text-sm leading-relaxed text-slate-300">
+              Too few wallets sold to measure holding time.
+            </p>
+          ) : (
+            <>
+              <p className="mt-2 text-lg font-semibold leading-tight text-slate-100">
+                Median hold {formatHold(p.medianHoldMinutes)}
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-muted">
+                {p.sellersPct !== null ? `${formatSharePct(p.sellersPct)} of buyers already sold after buying. ` : ""}
+                Short holds mean flippers, not holders.
+              </p>
+            </>
+          )}
+        </div>
+
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Genesis buyers</p>
+          {p.genesisBuyers === 0 ? (
+            <p className="mt-2 text-sm leading-relaxed text-slate-300">
+              No buyers in the first hour we can see.
+            </p>
+          ) : (
+            <>
+              <p className="mt-2 text-lg font-semibold leading-tight text-slate-100">
+                {p.genesisBuyers} first-hour buyer{p.genesisBuyers === 1 ? "" : "s"}
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-muted">
+                {p.genesisStillHoldingPct !== null
+                  ? `${formatSharePct(p.genesisStillHoldingPct)} still holding · ${formatUsdCompact(p.genesisBuyVolumeUsd)} bought in that hour. `
+                  : ""}
+                {p.genesisIsLaunchHour ? "Launch hour." : "First hour in view."}
+              </p>
+            </>
+          )}
+        </div>
+      </div>
+
+      <p className="mt-4 text-xs leading-relaxed text-muted">
+        “Holders” here means wallets that bought more than they sold inside the window. A wallet
+        that bought before the window is invisible to this read.
+      </p>
+    </div>
+  );
+}
+
 export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: string }) {
   const { token, score } = data;
   const band = BAND_COPY[score.band];
@@ -294,6 +389,8 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
         </div>
 
         <WhyPanel data={data} />
+
+        <PeopleCheckPanel data={data} />
 
         <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t border-white/8 pt-5">
           <CopyButton value={shareUrl} label="Share" icon="copy" variant="solid" />
