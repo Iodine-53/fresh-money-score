@@ -28,6 +28,11 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   **underwater** (and the break-even wall they need to sell without a loss), the **median hold**
   between buying and selling, and what the **first-hour (genesis) buyers** did — still holding or
   already out.
+- **Fresh Money Momentum** — whether the fresh buying is accelerating or drying up: the window
+  split into 4 equal slices, fresh buy volume per slice, and the % change from the first slice
+  to the last, with an Accelerating / Steady / Declining badge.
+- **Net inflow** — buy volume minus sell volume in the window, shown on the card: positive means
+  more money entered than left.
 - **My Bag** — connect a wallet (Phantom / Solflare) or paste any Solana address (there is a
   one-click sample wallet) to score the biggest non-stablecoin position in that wallet.
 - **Share / Blink** — copies a shareable link, and the app is a **Solana Action (Blink)** endpoint
@@ -69,7 +74,7 @@ git-ignored.
 
 | Route | What it returns |
 |---|---|
-| `GET /api/score?token=<mint or ticker>&range=<live \| 30m \| 1h \| 24h>` | Token metadata + score, band, trend, metrics, story, and the People Check |
+| `GET /api/score?token=<mint or ticker>&range=<live \| 30m \| 1h \| 24h>` | Token metadata + score, band, trend, metrics, story, People Check, and Momentum |
 | `GET /api/my-bag?wallet=<address>` | Wallet total, non-stable holdings, and the score of the biggest position |
 | `GET /api/trending` | Trending Solana base tokens from trending pools (the chips) |
 | `GET /api/actions/fresh-money?token=<mint>` | Solana Actions metadata (`type: "action"`) |
@@ -166,6 +171,20 @@ not measured over identical spans. The 45/30/25 weights and the 60% /
 yet, so the score is a principled heuristic, not a validated predictor. This is a heuristic signal
 for consumers, **not financial advice**.
 
+## Fresh Money Momentum
+
+The score is a snapshot; momentum says whether the fresh buying behind it is accelerating or
+drying up. The window is split into 4 equal time slices and fresh buy volume (same first-time
+definition as the score) is read per slice. The headline is the % change from the first slice
+to the last: **≥ +20% is Accelerating, ≤ −20% is Declining, anything between is Steady**. A
+first slice of zero with fresh buying in the last slice reads as Accelerating ("From zero" —
+no % can be computed from nothing). The card shows the four slices as bars plus the count of
+new buyers in the latest slice.
+
+It needs the score's 30-trade floor — on a thin window the
+shape is noise, so the panel simply does not render. It does not change the score; it is a
+separate read on the same data, so it costs no extra API calls.
+
 ## How the CoinGecko API is used
 
 Base URL `https://pro-api.coingecko.com/api/v3`, header `x-cg-pro-api-key: $COINGECKO_API_KEY`
@@ -215,7 +234,7 @@ app/
   components/
     Dashboard.tsx              # page state, token loading, layout, footer
     TokenSearch.tsx            # search + popular/trending chips
-    ScoreCard.tsx              # hero score, band, trend, story, "Why this score?", People Check, share/blink
+    ScoreCard.tsx              # hero score, band, trend, story, "Why this score?", People Check, Momentum, share/blink
     BagPanel.tsx               # My Bag: connect / paste / sample wallet
     WalletButton.tsx           # client-only WalletMultiButton
     ui.tsx                     # badge, trend pill, metric bar, skeletons
@@ -228,7 +247,7 @@ app/
   actions.json/route.ts        # Blink registry
 lib/
   coingecko.ts                 # server-only API client + response mapping
-  score.ts                     # pure scoring engine (window stats, trend, story, People Check)
+  score.ts                     # pure scoring engine (window stats, trend, story, People Check, Momentum)
   score-service.ts             # token → score orchestration
   format.ts                    # number/price/percent formatting
 ```

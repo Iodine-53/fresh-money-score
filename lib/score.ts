@@ -47,6 +47,27 @@ export interface ScoreResult {
   confidence: Confidence;
   components: { freshMoney: number | null; cleanliness: number | null; holderGrowth: number | null };
   people: PeopleCheck | null;
+  momentum: Momentum | null;
+}
+
+export type MomentumLabel = "accelerating" | "steady" | "declining";
+
+/**
+ * Fresh Money Momentum — is the fresh buying accelerating or drying up?
+ * The window is split into 4 equal time slices and fresh buy volume (same
+ * first-time definition as the score) is read per slice. The headline is the
+ * % change from the first slice to the last. Null when the window is too
+ * thin to read a shape (under the score's 30-trade floor, a zero-length
+ * window, or no fresh buying at all).
+ */
+export interface Momentum {
+  /** Fresh buy volume (USD) in each of the 4 slices, oldest first. */
+  bucketsUsd: number[];
+  /** Distinct first-time wallets that bought in each slice, oldest first. */
+  bucketsBuyers: number[];
+  /** % change in fresh buy volume, last slice vs first slice. Null when the first slice had no fresh buying. */
+  changePct: number | null;
+  label: MomentumLabel;
 }
 
 /**
@@ -413,6 +434,62 @@ export function analyzePeople(
   };
 }
 
+export function analyzeMomentum(
+  trades: TradeRow[],
+  firstTime: Map<string, boolean | null>,
+  sellers: Set<string>,
+): Momentum | null {
+  // Sort defensively: the bucket math needs ascending timestamps, and this
+  // function is exported, so it cannot rely on the caller having sorted.
+  const sorted = [...trades].sort((a, b) => a.ts - b.ts);
+  if (sorted.length < MIN_TRADES_FOR_SCORE) return null;
+  const start = sorted[0].ts;
+  const end = sorted[sorted.length - 1].ts;
+  const span = (end - start) / 4;
+  if (!(span > 0)) return null;
+  const bucketsUsd = [0, 0, 0, 0];
+  const bucketsWallets: Set<string>[] = [new Set(), new Set(), new Set(), new Set()];
+  for (const t of sorted) {
+    const i = Math.min(3, Math.floor((t.ts - start) / span));
+    if (t.kind !== "buy" || !t.wallet) continue;
+    const status = firstTime.get(t.wallet) ?? null;
+    // Same fresh definition as the score: confirmed first-time, plus the
+    // in-window fallback for wallets whose history check failed. The buyer
+    // count only counts confirmed first-time wallets, so it never overstates.
+    if (status === true || (status === null && !sellers.has(t.wallet))) {
+      bucketsUsd[i] += t.volumeUsd;
+      if (status === true) bucketsWallets[i].add(t.wallet);
+    }
+  }
+  const totalFresh = bucketsUsd.reduce((a, b) => a + b, 0);
+  if (totalFresh <= 0) return null;
+  const first = bucketsUsd[0];
+  const last = bucketsUsd[3];
+  // First slice zero with fresh buying in the last slice is accelerating
+  // ("From zero" — no % can be computed from nothing). First and last both
+  // zero is 0% change, steady.
+  const changePct = first > 0 ? ((last - first) / first) * 100 : last === 0 ? 0 : null;
+  // ±20% is the heuristic band: inside it the flow is steady, outside it the
+  // direction is clear. A first slice of zero with fresh buying in the last
+  // slice is accelerating by definition (from nothing to something).
+  const label: MomentumLabel =
+    changePct === null
+      ? last > 0
+        ? "accelerating"
+        : "steady"
+      : changePct >= 20
+        ? "accelerating"
+        : changePct <= -20
+          ? "declining"
+          : "steady";
+  return {
+    bucketsUsd,
+    bucketsBuyers: bucketsWallets.map((s) => s.size),
+    changePct,
+    label,
+  };
+}
+
 export function buildScore(input: {
   trades: TradeRow[];
   holders: HolderPoint[];
@@ -550,5 +627,6 @@ export function buildScore(input: {
       holderGrowth: growth.pct === null ? null : growthScore,
     },
     people: analyzePeople(trades, input.holders, input.priceUsd),
+    momentum: analyzeMomentum(trades, input.firstTime, sellers),
   };
 }

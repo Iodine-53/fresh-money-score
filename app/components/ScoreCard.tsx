@@ -8,10 +8,11 @@ import {
   ExternalLink,
   Info,
   Share2,
+  TrendingUp,
   Zap,
 } from "lucide-react";
 import type { ScoreResponse } from "./api-types";
-import type { Band } from "@/lib/score";
+import type { Band, MomentumLabel } from "@/lib/score";
 import { BAND_COPY } from "@/lib/score";
 import {
   formatPct,
@@ -195,8 +196,12 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
               </dd>
             </div>
             <div>
-              <dt className="text-muted">Net buy pressure</dt>
-              <dd className="mt-0.5 font-mono text-slate-200">
+              <dt className="text-muted">Net inflow</dt>
+              <dd
+                className={`mt-0.5 font-mono ${
+                  m.netBuyVolumeUsd >= 0 ? "text-lime-400" : "text-red-400"
+                }`}
+              >
                 {m.netBuyVolumeUsd >= 0 ? "+" : "−"}
                 {formatUsdCompact(Math.abs(m.netBuyVolumeUsd))}
               </dd>
@@ -348,6 +353,72 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
   );
 }
 
+function MomentumPanel({ data }: { data: ScoreResponse }) {
+  const m = data.score.momentum;
+  if (!m) return null;
+
+  const copy: Record<MomentumLabel, { label: string; badge: string; color: string }> = {
+    accelerating: {
+      label: "Accelerating",
+      badge: "bg-lime-400/15 text-lime-400",
+      color: "text-lime-400",
+    },
+    steady: {
+      label: "Steady",
+      badge: "bg-amber-400/15 text-amber-400",
+      color: "text-amber-400",
+    },
+    declining: {
+      label: "Declining",
+      badge: "bg-red-400/15 text-red-400",
+      color: "text-red-400",
+    },
+  }[m.label];
+  const max = Math.max(...m.bucketsUsd, 1);
+  const lastBuyers = m.bucketsBuyers[3];
+
+  return (
+    <div className="mt-7 border-t border-white/8 pt-5">
+      <p className="flex items-center gap-2 text-base font-bold text-slate-100">
+        <TrendingUp size={17} className="text-muted" />
+        Fresh Money Momentum
+      </p>
+      <div className="mt-3 flex flex-wrap items-baseline gap-3">
+        <p className={`text-2xl font-bold leading-tight ${copy.color}`}>
+          {m.changePct === null
+            ? "From zero"
+            : `${(Math.round(m.changePct) || 0) >= 0 ? "+" : ""}${Math.round(m.changePct) || 0}%`}
+        </p>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${copy.badge}`}>
+          {copy.label}
+        </span>
+      </div>
+      <p className="mt-1 text-sm leading-relaxed text-muted">
+        Change in fresh buying from the first slice of the window to the last.{" "}
+        {lastBuyers} new buyer{lastBuyers === 1 ? "" : "s"} in the latest slice.
+      </p>
+      <div className="mt-4 flex h-28 items-end gap-2">
+        {m.bucketsUsd.map((v, i) => (
+          <div key={i} className="flex flex-1 flex-col items-center gap-1.5">
+            <span className="text-[10px] font-semibold tabular-nums text-slate-300">
+              {formatUsdCompact(v)}
+            </span>
+            <div
+              className={`w-full rounded-t-md ${i === 3 ? "bg-fresh" : "bg-fresh/40"}`}
+              style={{ height: `${Math.max(4, (v / max) * 64)}px` }}
+            />
+            <span className="text-[10px] text-muted">{i === 3 ? "Latest" : `Slice ${i + 1}`}</span>
+          </div>
+        ))}
+      </div>
+      <p className="mt-3 text-sm leading-relaxed text-muted">
+        Fresh buy volume from first-time wallets, split into 4 equal slices of the window. Only
+        shown when the window has enough trades to read a shape.
+      </p>
+    </div>
+  );
+}
+
 export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: string }) {
   const { token, score } = data;
   const band = BAND_COPY[score.band];
@@ -412,12 +483,29 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
 
             <p className="mt-4 text-[15px] leading-relaxed text-slate-200">{score.story}</p>
             <p className="mt-2 text-xs leading-relaxed text-muted">{score.trend.label}.</p>
+            <p className="mt-1 text-xs leading-relaxed">
+              <span className="text-muted">Net inflow in this window: </span>
+              <span
+                className={`font-semibold tabular-nums ${
+                  score.metrics.netBuyVolumeUsd >= 0 ? "text-lime-400" : "text-red-400"
+                }`}
+              >
+                {score.metrics.netBuyVolumeUsd >= 0 ? "+" : "−"}
+                {formatUsdCompact(Math.abs(score.metrics.netBuyVolumeUsd))}
+              </span>
+              <span className="text-muted">
+                {" "}
+                — buy volume minus sell volume. Positive means more money entered than left.
+              </span>
+            </p>
           </div>
         </div>
 
         <WhyPanel data={data} />
 
         <PeopleCheckPanel data={data} />
+
+        <MomentumPanel data={data} />
 
         <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t border-white/8 pt-5">
           <CopyButton value={shareUrl} label="Share" icon="copy" variant="solid" />
