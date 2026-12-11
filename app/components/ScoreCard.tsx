@@ -9,11 +9,12 @@ import {
   Info,
   Share2,
   TrendingUp,
+  Wallet,
   Zap,
 } from "lucide-react";
 import type { ScoreResponse } from "./api-types";
 import type { Band, MomentumLabel } from "@/lib/score";
-import { BAND_COPY } from "@/lib/score";
+import { BAND_COPY, slippagePctForSell } from "@/lib/score";
 import {
   formatPct,
   formatPrice,
@@ -448,9 +449,53 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
   );
 }
 
+function SmartMoneyPanel({ data }: { data: ScoreResponse }) {
+  const s = data.score.smartMoney;
+  if (!s) return null;
+
+  const color =
+    s.label === "accumulating"
+      ? "text-lime-400"
+      : s.label === "exiting"
+        ? "text-red-400"
+        : "text-amber-400";
+  const verb =
+    s.label === "accumulating" ? "accumulating" : s.label === "exiting" ? "exiting" : "about even";
+  const netText =
+    s.smartNetUsd === 0
+      ? "net $0"
+      : `net ${s.smartNetUsd >= 0 ? "+" : "−"}${formatUsdCompact(Math.abs(s.smartNetUsd))}`;
+
+  return (
+    <div className="mt-7 border-t border-white/8 pt-5">
+      <p className="flex items-center gap-2 text-base font-bold text-slate-100">
+        <Wallet size={17} className="text-muted" />
+        Smart money
+      </p>
+      <p className={`mt-2 text-2xl font-bold leading-tight ${color}`}>
+        {s.smartBuyers} of {s.checkedBuyers} top buyers are experienced
+      </p>
+      <p className="mt-1 text-sm leading-relaxed text-muted">
+        They put in {formatUsdCompact(s.smartBuyVolumeUsd)}
+        {s.smartBuySharePct !== null
+          ? ` (${formatSharePct(s.smartBuySharePct)} of all buying)`
+          : ""}{" "}
+        and are {netText} — {verb}.
+        {s.activityDegraded ? " History check was incomplete for some wallets." : ""}
+      </p>
+      <p className="mt-3 text-sm leading-relaxed text-muted">
+        “Experienced” means the wallet traded some token in the 29 days before this window. Only
+        up to the top 20 buyers by volume are checked — each check is an API call, so the long
+        tail stays unchecked.
+      </p>
+    </div>
+  );
+}
+
 export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: string }) {
   const { token, score } = data;
   const band = BAND_COPY[score.band];
+  const slip = slippagePctForSell(token.liquidityUsd);
   const shareUrl = `${origin}/?token=${token.address}`;
   const blinkUrl = `${origin}/api/actions/fresh-money?token=${token.address}`;
   const change = token.change24hPct ?? null;
@@ -540,6 +585,22 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
                 </span>
               </p>
             )}
+            {slip !== null && token.liquidityUsd !== null && (
+              <p className="mt-1 text-xs leading-relaxed">
+                <span className="text-muted">
+                  Liquidity {formatUsdCompact(token.liquidityUsd)} · a $1,000 sell moves the
+                  price ~
+                </span>
+                <span
+                  className={`font-semibold tabular-nums ${
+                    slip < 1 ? "text-lime-400" : slip <= 5 ? "text-amber-400" : "text-red-400"
+                  }`}
+                >
+                  {slip < 0.01 ? "<0.01" : slip < 0.1 ? slip.toFixed(2) : slip.toFixed(1)}%
+                </span>
+                <span className="text-muted"> (rough estimate).</span>
+              </p>
+            )}
           </div>
         </div>
 
@@ -548,6 +609,8 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
         <PeopleCheckPanel data={data} />
 
         <MomentumPanel data={data} />
+
+        <SmartMoneyPanel data={data} />
 
         <div className="mt-6 flex flex-wrap items-center gap-2.5 border-t border-white/8 pt-5">
           <CopyButton value={shareUrl} label="Share" icon="copy" variant="solid" />

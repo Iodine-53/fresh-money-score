@@ -39,6 +39,11 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   29-day history check was incomplete.
 - **Burst detection** — when over 40% of a window's trades land in a single minute, the card
   flags it as burst-driven: the score leans on a short burst, so read it with care.
+- **Smart money (lite)** — whether the experienced wallets are accumulating or exiting: the top
+  20 buyers by volume are checked for any trades on any token in the 29 days before the window,
+  and their net buying is shown.
+- **Liquidity and slippage** — total reserves across the token's pools, and the estimated price
+  impact of a $1,000 sell, so a buyer can see whether they can realistically exit.
 - **My Bag** — connect a wallet (Phantom / Solflare) or paste any Solana address (there is a
   one-click sample wallet) to score the biggest non-stablecoin position in that wallet.
 - **Share / Blink** — copies a shareable link, and the app is a **Solana Action (Blink)** endpoint
@@ -80,7 +85,7 @@ git-ignored.
 
 | Route | What it returns |
 |---|---|
-| `GET /api/score?token=<mint or ticker>&range=<live \| 30m \| 1h \| 24h>` | Token metadata + score, band, trend, metrics, story, People Check, and Momentum |
+| `GET /api/score?token=<mint or ticker>&range=<live \| 30m \| 1h \| 24h>` | Token metadata + score, band, trend, metrics, story, People Check, Momentum, smart money, and liquidity |
 | `GET /api/my-bag?wallet=<address>` | Wallet total, non-stable holdings, and the score of the biggest position |
 | `GET /api/trending` | Trending Solana base tokens from trending pools (the chips) |
 | `GET /api/actions/fresh-money?token=<mint>` | Solana Actions metadata (`type: "action"`) |
@@ -200,6 +205,26 @@ It needs the score's 30-trade floor — on a thin window the
 shape is noise, so the panel simply does not render. It does not change the score; it is a
 separate read on the same data, so it costs no extra API calls.
 
+## Smart money and liquidity
+
+**Smart money (lite).** The question is not just whether the buying is fresh, but whether the
+wallets doing it have done this before. For the top 20 buyers by volume, the app checks the
+wallet-trades endpoint with NO token filter: did the wallet trade any token in the 29 days
+before the window? A wallet that is new to this token but has traded others counts as
+experienced. The panel shows how many of the top 20 are experienced, how much they bought
+(and what share of all buying that is), and their net position — buy volume minus sell volume
+in the window — labelled accumulating, exiting, or even. Only the top 20 are checked, because
+each check is an API call; the long tail stays unchecked. If every check fails, the panel does
+not render at all — there is no read, not a "zero smart money" read. "Experienced" is a proxy
+for activity, not a guarantee of skill: a busy wallet can still be wrong.
+
+**Liquidity and slippage.** The token endpoint reports total reserves across the token's pools
+(`total_reserve_in_usd`) — the depth a seller sells into. The card shows the reserves and the
+estimated price impact of a $1,000 sell, constant-product approximation: impact ≈ size /
+(reserve + size). Under 1% reads green, 1–5% amber, over 5% red. It is a rough guide, not a
+quote: reserves move, the estimate ignores fees and routing, and a token with deep reserves
+on paper can still be hard to exit if the pools are fragmented.
+
 ## How the CoinGecko API is used
 
 Base URL `https://pro-api.coingecko.com/api/v3`, header `x-cg-pro-api-key: $COINGECKO_API_KEY`
@@ -207,11 +232,12 @@ Base URL `https://pro-api.coingecko.com/api/v3`, header `x-cg-pro-api-key: $COIN
 
 | Endpoint | Used for |
 |---|---|
-| `/onchain/networks/solana/tokens/{address}` | Name, symbol, image, price, market cap, 24h volume |
+| `/onchain/networks/solana/tokens/{address}` | Name, symbol, image, price, market cap, 24h volume, total reserves (liquidity) |
 | `/onchain/networks/solana/tokens/multi/{addresses}` | One call for the icons/metadata of a wallet's holdings |
 | `/onchain/networks/solana/tokens/{address}/trades?trade_volume_in_usd_greater_than=100` | Wallet-level trades → new money, recycled volume, trend |
 | `/onchain/networks/solana/tokens/{address}/trades/range?from=…&to=…` | Time-window trades (30m / 1h / 24h picker), cursor pages of 300, up to 1,000 trades |
 | `/onchain/networks/solana/wallets/{address}/trades?token=…&from=…&to=…` | 29-day history per buyer wallet → first-time check (first page only, `per_page=1`) |
+| `/onchain/networks/solana/wallets/{address}/trades?from=…&to=…` | Same endpoint, no token filter → cross-token activity for the smart-money read (top 20 buyers) |
 | `/onchain/networks/solana/tokens/{address}/holders_chart?days=7` | 7-day holder count → holder growth |
 | `/onchain/networks/solana/tokens/{address}/top_holders` | Top-10 concentration (scoring penalty + "why" panel) |
 | `/onchain/wallets/{address}/balances?networks=solana` | "My Bag": wallet holdings and their value |
@@ -249,7 +275,7 @@ app/
   components/
     Dashboard.tsx              # page state, token loading, layout, footer
     TokenSearch.tsx            # search + popular/trending chips
-    ScoreCard.tsx              # hero score, band, trend, story, "Why this score?", People Check, Momentum, share/blink
+    ScoreCard.tsx              # hero score, band, trend, story, "Why this score?", People Check, Momentum, Smart money, share/blink
     BagPanel.tsx               # My Bag: connect / paste / sample wallet
     WalletButton.tsx           # client-only WalletMultiButton
     ui.tsx                     # badge, trend pill, metric bar, skeletons
@@ -262,7 +288,7 @@ app/
   actions.json/route.ts        # Blink registry
 lib/
   coingecko.ts                 # server-only API client + response mapping
-  score.ts                     # pure scoring engine (window stats, trend, story, People Check, Momentum)
+  score.ts                     # pure scoring engine (window stats, trend, story, People Check, Momentum, smart money, slippage)
   score-service.ts             # token → score orchestration
   format.ts                    # number/price/percent formatting
 ```

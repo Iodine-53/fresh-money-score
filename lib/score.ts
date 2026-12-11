@@ -54,6 +54,95 @@ export interface ScoreResult {
   momentum: Momentum | null;
   /** Honest interval around the score (see buildScore). Null when the score is withheld. */
   scoreRange: [number, number] | null;
+  smartMoney: SmartMoney | null;
+}
+
+export type SmartMoneyLabel = "accumulating" | "exiting" | "even";
+
+/**
+ * Smart money (lite) — what the experienced wallets are doing. "Experienced"
+ * means the wallet traded some token in the 29 days before the window, so a
+ * wallet that is new to THIS token but has traded others still counts. Only
+ * the top 20 buyers by volume are checked (each check is an API call). Null
+ * when nothing could be checked, or every check failed.
+ */
+export interface SmartMoney {
+  /** Top buyers checked that were active before the window. */
+  smartBuyers: number;
+  /** Top buyers checked (the denominator). */
+  checkedBuyers: number;
+  /** Buy volume from experienced wallets. */
+  smartBuyVolumeUsd: number;
+  /** Share of all buy volume from experienced wallets. Null when there is no buy volume. */
+  smartBuySharePct: number | null;
+  /** Experienced wallets' buy volume minus sell volume in the window: positive means they are net accumulating. */
+  smartNetUsd: number;
+  /** True when the activity check failed for at least one wallet, so the read is partial. */
+  activityDegraded: boolean;
+  label: SmartMoneyLabel;
+}
+
+/**
+ * Estimated price impact of selling `sizeUsd` of the token, constant-product
+ * approximation: impact ≈ size / (reserve + size). `liquidityUsd` is the
+ * token's total reserves across pools — a rough guide to exit depth, not a
+ * quote. Null when the reserves are unknown or zero.
+ */
+export function slippagePctForSell(liquidityUsd: number | null, sizeUsd = 1000): number | null {
+  if (liquidityUsd === null || !(liquidityUsd > 0)) return null;
+  return (sizeUsd / (liquidityUsd + sizeUsd)) * 100;
+}
+
+export function analyzeSmartMoney(
+  trades: TradeRow[],
+  activity: Map<string, boolean | null>,
+): SmartMoney | null {
+  if (activity.size === 0) return null;
+  const buyVolumeByWallet = new Map<string, number>();
+  const sellVolumeByWallet = new Map<string, number>();
+  let totalBuyVolumeUsd = 0;
+  for (const t of trades) {
+    if (!t.wallet) continue;
+    if (t.kind === "buy") {
+      totalBuyVolumeUsd += t.volumeUsd;
+      buyVolumeByWallet.set(t.wallet, (buyVolumeByWallet.get(t.wallet) ?? 0) + t.volumeUsd);
+    } else {
+      sellVolumeByWallet.set(t.wallet, (sellVolumeByWallet.get(t.wallet) ?? 0) + t.volumeUsd);
+    }
+  }
+  let smartBuyers = 0;
+  let smartBuyVolumeUsd = 0;
+  let smartNetUsd = 0;
+  let activityDegraded = false;
+  let checked = 0;
+  for (const [wallet, active] of activity) {
+    if (active === null) {
+      activityDegraded = true;
+      continue;
+    }
+    checked += 1;
+    if (!active) continue;
+    smartBuyers += 1;
+    const buy = buyVolumeByWallet.get(wallet) ?? 0;
+    const sell = sellVolumeByWallet.get(wallet) ?? 0;
+    smartBuyVolumeUsd += buy;
+    smartNetUsd += buy - sell;
+  }
+  // Every check failed: there is no read at all, not a "zero smart money" read.
+  if (checked === 0) return null;
+  const smartBuySharePct =
+    totalBuyVolumeUsd > 0 ? (smartBuyVolumeUsd / totalBuyVolumeUsd) * 100 : null;
+  const label: SmartMoneyLabel =
+    smartNetUsd > 0 ? "accumulating" : smartNetUsd < 0 ? "exiting" : "even";
+  return {
+    smartBuyers,
+    checkedBuyers: checked,
+    smartBuyVolumeUsd,
+    smartBuySharePct,
+    smartNetUsd,
+    activityDegraded,
+    label,
+  };
 }
 
 export type MomentumLabel = "accelerating" | "steady" | "declining";
@@ -524,6 +613,12 @@ export function buildScore(input: {
    * failed for that wallet (falls back to the in-window one-way read).
    */
   firstTime: Map<string, boolean | null>;
+  /**
+   * wallet → true if it traded ANY token in the 29 days before the window,
+   * false if it had no trades in that range, null if the activity check
+   * failed. Only the top buyers are checked (see score-service).
+   */
+  activity: Map<string, boolean | null>;
   /** Current token price in USD, for the People Check's underwater read. Null when unknown. */
   priceUsd: number | null;
 }): ScoreResult {
@@ -684,5 +779,6 @@ export function buildScore(input: {
     people: analyzePeople(trades, input.holders, input.priceUsd),
     momentum: analyzeMomentum(trades, input.firstTime, sellers),
     scoreRange,
+    smartMoney: analyzeSmartMoney(trades, input.activity),
   };
 }

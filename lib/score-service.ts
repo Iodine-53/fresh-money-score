@@ -1,6 +1,8 @@
 import {
   ApiError,
+  SMART_MONEY_CAP,
   checkFirstTimeBuyers,
+  checkWalletActivity,
   getCoinMarket,
   getHoldersChart,
   getTokenInfo,
@@ -68,12 +70,21 @@ export async function scoreToken(address: string, range: RangeKey = "live"): Pro
     token.priceUsd = token.priceUsd ?? market.priceUsd;
   }
 
+  // The two wallet-history reads are independent, so they run together: the
+  // 29-day first-time check (up to 120 buyers) and the cross-token activity
+  // check for the smart-money read (top 20 buyers).
+  const [firstTime, activity] = await Promise.all([
+    firstTimeFor(trades, address),
+    activityFor(trades),
+  ]);
+
   const score = buildScore({
     trades,
     holders,
     top10Pct: top.top10Pct,
     symbol: token.symbol,
-    firstTime: await firstTimeFor(trades, address),
+    firstTime,
+    activity,
     priceUsd: token.priceUsd,
   });
 
@@ -100,6 +111,23 @@ async function firstTimeFor(trades: TradeRow[], address: string): Promise<Map<st
   const checked = await checkFirstTimeBuyers(buyers.slice(0, 120), address, windowStartMs);
   for (const wallet of buyers.slice(120)) checked.set(wallet, null);
   return checked;
+}
+
+/** Activity map for the smart-money read: the top 20 buyers by volume. Empty when there is nothing to check. */
+async function activityFor(trades: TradeRow[]): Promise<Map<string, boolean | null>> {
+  if (trades.length === 0) return new Map();
+  const windowStartMs = Math.min(...trades.map((t) => t.ts));
+  if (!Number.isFinite(windowStartMs)) return new Map();
+  const buyVolumeByWallet = new Map<string, number>();
+  for (const t of trades) {
+    if (t.kind === "buy" && t.wallet) {
+      buyVolumeByWallet.set(t.wallet, (buyVolumeByWallet.get(t.wallet) ?? 0) + t.volumeUsd);
+    }
+  }
+  const buyers = [...buyVolumeByWallet.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([wallet]) => wallet);
+  return checkWalletActivity(buyers.slice(0, SMART_MONEY_CAP), windowStartMs);
 }
 
 /** Same as scoreToken but never throws: used by "My Bag" so one thin coin cannot break the page. */

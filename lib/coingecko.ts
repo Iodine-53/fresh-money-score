@@ -74,6 +74,8 @@ export interface TokenInfo {
   marketCapUsd: number | null;
   volume24hUsd: number | null;
   totalSupply: number | null;
+  /** Total reserves across the token's pools, in USD — the depth a seller sells into. Null when CoinGecko does not report it. */
+  liquidityUsd: number | null;
 }
 
 export interface TradeRow {
@@ -168,6 +170,7 @@ export async function getTokenInfo(address: string): Promise<TokenInfo> {
     marketCapUsd: num(a.market_cap_usd),
     volume24hUsd: num(a.volume_usd?.h24),
     totalSupply: num(a.normalized_total_supply ?? a.total_supply),
+    liquidityUsd: num(a.total_reserve_in_usd),
   };
 }
 
@@ -196,6 +199,7 @@ export async function getTokenInfo(address: string): Promise<TokenInfo> {
         marketCapUsd: num(a.market_cap_usd),
         volume24hUsd: num(a.volume_usd?.h24),
         totalSupply: num(a.normalized_total_supply ?? a.total_supply),
+        liquidityUsd: num(a.total_reserve_in_usd),
       });
     }
   } catch (err) {
@@ -418,8 +422,67 @@ export async function checkFirstTimeBuyers(
   return out;
 }
 
-/** GET /onchain/wallets/{address}/balances?networks=solana */
-export async function getWalletBalances(wallet: string): Promise<WalletBalances> {
+/* ------------------------------------------- smart money (cross-token) */
+
+/**
+ * GET /onchain/networks/solana/wallets/{address}/trades?from=...&to=...
+ * (no `token` filter) — did the wallet trade ANY token inside [from, to]?
+ * First page only (per_page=1): existence is the answer. Same error
+ * contract as walletTradedTokenBefore: 404 means no record → false, anything
+ * else is unknown (null). The `token` param is deliberately omitted, so the
+ * check reads the wallet's whole history, not just this token.
+ */
+export async function walletActiveBefore(
+  wallet: string,
+  fromISO: string,
+  toISO: string,
+): Promise<boolean | null> {
+  try {
+    const body = await cgGet<{ data?: Record<string, unknown>[] }>(
+      `/onchain/networks/solana/wallets/${wallet}/trades`,
+      { from: fromISO, to: toISO, per_page: 1 },
+      3600,
+    );
+    return (body.data?.length ?? 0) > 0;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return false;
+    return null;
+  }
+}
+
+export const SMART_MONEY_CAP = 20;
+
+/**
+ * For each of the top buyers, was it active on ANY token in the 29 days
+ * before the current trade window? Returns wallet → true (experienced) /
+ * false (no trades in the range — brand-new or inactive wallet) / null
+ * (check failed). Same range, caching and chunking as the first-time check.
+ * Only the top SMART_MONEY_CAP buyers are checked: the smart-money read is
+ * about the wallets moving the most money, and each check is an API call.
+ */
+export async function checkWalletActivity(
+  buyers: string[],
+  windowStartMs: number,
+): Promise<Map<string, boolean | null>> {
+  const out = new Map<string, boolean | null>();
+  if (buyers.length === 0) return out;
+  const to = toHourISO(windowStartMs);
+  const from = toHourISO(windowStartMs - HISTORY_LOOKBACK_DAYS * 24 * 3_600_000);
+  for (let i = 0; i < buyers.length; i += HISTORY_CONCURRENCY) {
+    const chunk = buyers.slice(i, i + HISTORY_CONCURRENCY);
+    const results = await Promise.all(
+      chunk.map((wallet) => walletActiveBefore(wallet, from, to)),
+    );
+    chunk.forEach((wallet, j) => out.set(wallet, results[j]));
+    if (results.every((r) => r === null)) {
+      for (const wallet of buyers.slice(i + HISTORY_CONCURRENCY)) out.set(wallet, null);
+      break;
+    }
+  }
+  return out;
+}
+
+/** GET /onchain/wallets/{address}/balances?networks=solana */export async function getWalletBalances(wallet: string): Promise<WalletBalances> {
   const body = await cgGet<{ data: { attributes: Record<string, any> } }>(
     `/onchain/wallets/${wallet}/balances`,
     { networks: "solana" },
