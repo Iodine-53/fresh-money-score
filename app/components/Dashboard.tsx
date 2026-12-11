@@ -11,6 +11,20 @@ import { Skeleton } from "./ui";
 
 const DEFAULT_TOKEN = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"; // BONK
 
+const RANGE_OPTIONS = [
+  { key: "live", label: "Live" },
+  { key: "30m", label: "30m" },
+  { key: "1h", label: "1h" },
+  { key: "24h", label: "24h" },
+] as const;
+
+type RangeKey = (typeof RANGE_OPTIONS)[number]["key"];
+
+/** Unknown or missing values fall back to "live". */
+function parseRange(value: string | null): RangeKey {
+  return value === "30m" || value === "1h" || value === "24h" ? value : "live";
+}
+
 export function Dashboard() {
   const [query, setQuery] = useState("");
 
@@ -27,12 +41,13 @@ function DashboardInner({
   const [data, setData] = useState<ScoreResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [range, setRange] = useState<RangeKey>("live");
   const [trending, setTrending] = useState<TrendingToken[]>([]);
   const [origin, setOrigin] = useState("");
   const requestId = useRef(0);
   const mainRef = useRef<HTMLDivElement>(null);
 
-  const load = useCallback(async (token: string) => {
+  const load = useCallback(async (token: string, rangeKey: RangeKey = "live") => {
     const trimmed = token.trim();
     if (!trimmed) return;
     const id = ++requestId.current;
@@ -40,7 +55,9 @@ function DashboardInner({
     setError(null);
 
     try {
-      const res = await fetch(`/api/score?token=${encodeURIComponent(trimmed)}`);
+      const res = await fetch(
+        `/api/score?token=${encodeURIComponent(trimmed)}&range=${rangeKey}`,
+      );
       const json = await res.json();
       if (id !== requestId.current) return;
 
@@ -52,6 +69,8 @@ function DashboardInner({
       const address = (json as ScoreResponse).token.address;
       const url = new URL(window.location.href);
       url.searchParams.set("token", address);
+      if (rangeKey === "live") url.searchParams.delete("range");
+      else url.searchParams.set("range", rangeKey);
       window.history.replaceState(null, "", url.toString());
     } catch (err) {
       if (id !== requestId.current) return;
@@ -64,16 +83,28 @@ function DashboardInner({
   const openToken = useCallback(
     (address: string) => {
       setQuery(address);
-      void load(address);
+      void load(address, range);
       mainRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     },
-    [load, setQuery],
+    [load, range, setQuery],
+  );
+
+  const changeRange = useCallback(
+    (next: RangeKey) => {
+      setRange(next);
+      const address = data?.token.address ?? query.trim();
+      if (address) void load(address, next);
+    },
+    [data, load, query],
   );
 
   useEffect(() => {
     setOrigin(window.location.origin);
-    const fromUrl = new URLSearchParams(window.location.search).get("token");
-    void load(fromUrl || DEFAULT_TOKEN);
+    const params = new URLSearchParams(window.location.search);
+    const fromUrl = params.get("token");
+    const rangeFromUrl = parseRange(params.get("range"));
+    setRange(rangeFromUrl);
+    void load(fromUrl || DEFAULT_TOKEN, rangeFromUrl);
 
     fetch("/api/trending")
       .then((res) => res.json())
@@ -138,7 +169,7 @@ function DashboardInner({
         <TokenSearch
           query={query}
           onQueryChange={setQuery}
-          onSubmit={() => void load(query)}
+          onSubmit={() => void load(query, range)}
           onPick={openToken}
           loading={loading}
           activeAddress={data?.token.address}
@@ -188,6 +219,34 @@ function DashboardInner({
                     </p>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {data && (
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-xs font-semibold uppercase tracking-wide text-muted">
+                  Time window
+                </span>
+                <div className="flex rounded-xl border border-ink-700 bg-ink-850 p-1">
+                  {RANGE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => changeRange(opt.key)}
+                      disabled={loading}
+                      className={
+                        range === opt.key
+                          ? "rounded-lg bg-fresh px-3 py-1.5 text-xs font-semibold text-black"
+                          : "rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-300 hover:text-white disabled:opacity-60"
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-xs text-muted">
+                  Live reads the 300 most recent trades. A range reads that window instead.
+                </span>
               </div>
             )}
 
@@ -267,8 +326,10 @@ function HowItWorks() {
         ))}
       </div>
       <p className="mt-5 border-t border-white/8 pt-4 text-[11px] leading-relaxed text-muted">
-        Heuristic, not financial advice. Analysis uses the 300 most recent trades of at least $100 per
-        token plus the 7-day holders chart — no wallet, no signing, read-only.
+        Heuristic, not financial advice. Live uses the 300 most recent trades of at least $100 per
+        token plus the 7-day holders chart — no wallet, no signing, read-only. Pick 30m, 1h or 24h
+        to read that window instead; holder growth always uses 7 days, and for a hot token the card
+        shows the window actually covered, which can be shorter than the range picked.
       </p>
     </section>
   );

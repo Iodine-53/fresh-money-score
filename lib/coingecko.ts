@@ -206,6 +206,31 @@ export async function getTokenInfo(address: string): Promise<TokenInfo> {
 }
 
 /**
+ * One trade row from the token-trades endpoints (live and range share the
+ * same attribute shape). Returns null for a row with an unusable timestamp —
+ * a bad timestamp would poison every downstream time computation (window
+ * start, history range), so the row is dropped instead of carried as NaN.
+ * Typed explicitly so `kind` stays "buy" | "sell": an untyped map callback
+ * widens it to string and fails the build (see the b397e21 fix).
+ */
+function parseTradeRow(row: Record<string, any>): TradeRow | null {
+  const a = row.attributes as Record<string, any>;
+  const isBuy = a.kind !== "sell";
+  const ts = Date.parse(a.block_timestamp);
+  if (!Number.isFinite(ts)) return null;
+  return {
+    kind: isBuy ? "buy" : "sell",
+    ts,
+    wallet: String(a.tx_from_address ?? ""),
+    volumeUsd: num(a.volume_in_usd) ?? 0,
+    poolDex: String(a.pool_dex ?? ""),
+    anomalous: Boolean(a.is_anomalous),
+    priceUsd: num(isBuy ? a.price_to_in_usd : a.price_from_in_usd),
+    tokenAmount: num(isBuy ? a.to_token_amount : a.from_token_amount) ?? 0,
+  };
+}
+
+/**
  * GET /onchain/networks/solana/tokens/{address}/trades
  *
  * CoinGecko returns at most the 300 most recent trades. Filtering to trades of
@@ -219,27 +244,56 @@ export async function getTrades(address: string, minVolumeUsd = 100): Promise<Tr
     60,
   );
   const rows = body.data ?? [];
-  return rows
-    // Return type annotated: without it, the .filter() below breaks the
-    // contextual typing and `kind` widens to string, which fails the build
-    // (both the 4bebb70b and c9f8f5f deploys died on exactly this).
-    .map((row): TradeRow => {
-      const a = row.attributes as Record<string, any>;
-      const isBuy = a.kind !== "sell";
-      return {
-        kind: isBuy ? "buy" : "sell",
-        ts: Date.parse(a.block_timestamp),
-        wallet: String(a.tx_from_address ?? ""),
-        volumeUsd: num(a.volume_in_usd) ?? 0,
-        poolDex: String(a.pool_dex ?? ""),
-        anomalous: Boolean(a.is_anomalous),
-        priceUsd: num(isBuy ? a.price_to_in_usd : a.price_from_in_usd),
-        tokenAmount: num(isBuy ? a.to_token_amount : a.from_token_amount) ?? 0,
-      };
-    })
-    // A bad timestamp would poison every downstream time computation (window
-    // start, history range), so drop the row instead of carrying NaN.
-    .filter((t) => Number.isFinite(t.ts));
+  return rows.map(parseTradeRow).filter((t): t is TradeRow => t !== null);
+}
+
+const MAX_RANGE_TRADES = 1000;
+const RANGE_PAGE_SIZE = 300;
+
+/**
+ * GET /onchain/networks/solana/tokens/{address}/trades/range
+ *
+ * Trades inside an absolute window. The endpoint caps a window at 30 days
+ * per call and pages with `meta.next_cursor` (per_page up to 300). A hot
+ * token can do thousands of trades in a day, so the fetch stops at
+ * MAX_RANGE_TRADES and the score reads the most recent trades in the range
+ * — the card always shows the actual window covered, never the requested
+ * range as if it were complete.
+ */
+export async function getTradesRange(
+  address: string,
+  fromMs: number,
+  toMs: number,
+  minVolumeUsd = 100,
+  maxTrades = MAX_RANGE_TRADES,
+): Promise<TradeRow[]> {
+  const from = new Date(fromMs).toISOString().slice(0, 16);
+  const to = new Date(toMs).toISOString().slice(0, 16);
+  const out: TradeRow[] = [];
+  let cursor: string | undefined;
+  do {
+    const body = await cgGet<{
+      data?: Record<string, any>[];
+      meta?: { next_cursor?: string | null };
+    }>(
+      `/onchain/networks/solana/tokens/${address}/trades/range`,
+      {
+        trade_volume_in_usd_greater_than: minVolumeUsd,
+        from,
+        to,
+        per_page: RANGE_PAGE_SIZE,
+        cursor,
+      },
+      60,
+    );
+    for (const row of body.data ?? []) {
+      const trade = parseTradeRow(row);
+      if (trade) out.push(trade);
+      if (out.length >= maxTrades) break;
+    }
+    cursor = body.meta?.next_cursor || undefined;
+  } while (cursor !== undefined && out.length < maxTrades);
+  return out;
 }
 
 /** GET /onchain/networks/solana/tokens/{address}/holders_chart */

@@ -34,7 +34,7 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   that renders as a card in X, Phantom and other Blink clients.
 - `Data by CoinGecko` attribution in the footer.
 
-Deep links: `/?token=<mint>`, `/?bag=<wallet>` (opens straight onto that bag), `/?why=1` (breakdown open).
+Deep links: `/?token=<mint>`, `/?bag=<wallet>` (opens straight onto that bag), `/?why=1` (breakdown open), `/?range=<30m|1h|24h>` (score that window).
 
 ## Quick start
 
@@ -69,7 +69,7 @@ git-ignored.
 
 | Route | What it returns |
 |---|---|
-| `GET /api/score?token=<mint or ticker>` | Token metadata + score, band, trend, metrics, story, and the People Check |
+| `GET /api/score?token=<mint or ticker>&range=<live \| 30m \| 1h \| 24h>` | Token metadata + score, band, trend, metrics, story, and the People Check |
 | `GET /api/my-bag?wallet=<address>` | Wallet total, non-stable holdings, and the score of the biggest position |
 | `GET /api/trending` | Trending Solana base tokens from trending pools (the chips) |
 | `GET /api/actions/fresh-money?token=<mint>` | Solana Actions metadata (`type: "action"`) |
@@ -89,7 +89,13 @@ matching HTTP status (400 bad input, 404 unknown token/address, 429 CoinGecko ra
 All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
 
 1. **Trade window.** The **300 most recent trades of at least $100** for the token
-   (`/tokens/{address}/trades`). The $100 floor stretches the window from minutes to hours —
+   (the "Live" view), or a fixed lookback — **30m, 1h or 24h** — via the
+   trades/range endpoint (`/onchain/networks/solana/tokens/{address}/trades/range`,
+   cursor pagination, up to 1,000 trades). A hot token can do thousands of trades in a
+   day, so the range fetch is capped and the card shows the actual window covered, which
+   can be shorter than the range picked. Holder growth always uses the 7-day chart
+   whatever the range. There is no 1y option: the range endpoint caps a window at
+   30 days per call. The $100 floor stretches the window from minutes to hours —
    for hot tokens at peak it can be under an hour (observed ~57 minutes for BONK, WIF and JUP),
    for quieter tokens it reaches hours or ~a day. Each trade gives the signing wallet, side
    (buy/sell) and USD volume. Scores for different tokens therefore cover different spans —
@@ -121,7 +127,8 @@ All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
 
 ## People Check
 
-Same 300-trade window as the score, but about the holders instead of the price. Each trade
+Same trade window as the score (Live's 300 trades, or the picked 30m / 1h / 24h range, up to
+1,000 trades), but about the holders instead of the price. Each trade
 carries its executed price (`price_to_in_usd` for buys, `price_from_in_usd` for sells) and the
 tokens moved, so per wallet we know its average entry price, its net holding (bought minus
 sold), and its first buy → first sell times.
@@ -152,8 +159,9 @@ launch hour for tokens young enough that the window covers their life.
 **Honest limits.** A wallet that bought and sold is *statistically* a round-trip, not proven wash
 trading — market makers look the same from the outside, which is why the app says "recycled / wash
 activity". `tx_from_address` is the signing wallet; aggregator routes can make one wallet appear on
-many pairs. The window covers the 300 most recent ≥$100 trades, so its length varies with volume
-and two tokens' scores are not measured over identical spans. The 45/30/25 weights and the 60% /
+many pairs. The window covers the 300 most recent ≥$100 trades (Live) or the picked 30m / 1h /
+24h range (up to 1,000 trades), so its length varies with volume and two tokens' scores are
+not measured over identical spans. The 45/30/25 weights and the 60% /
 −4% / +8% calibration points are heuristic choices, not fitted to outcomes — there is no backtest
 yet, so the score is a principled heuristic, not a validated predictor. This is a heuristic signal
 for consumers, **not financial advice**.
@@ -168,6 +176,7 @@ Base URL `https://pro-api.coingecko.com/api/v3`, header `x-cg-pro-api-key: $COIN
 | `/onchain/networks/solana/tokens/{address}` | Name, symbol, image, price, market cap, 24h volume |
 | `/onchain/networks/solana/tokens/multi/{addresses}` | One call for the icons/metadata of a wallet's holdings |
 | `/onchain/networks/solana/tokens/{address}/trades?trade_volume_in_usd_greater_than=100` | Wallet-level trades → new money, recycled volume, trend |
+| `/onchain/networks/solana/tokens/{address}/trades/range?from=…&to=…` | Time-window trades (30m / 1h / 24h picker), cursor pages of 300, up to 1,000 trades |
 | `/onchain/networks/solana/wallets/{address}/trades?token=…&from=…&to=…` | 29-day history per buyer wallet → first-time check (first page only, `per_page=1`) |
 | `/onchain/networks/solana/tokens/{address}/holders_chart?days=7` | 7-day holder count → holder growth |
 | `/onchain/networks/solana/tokens/{address}/top_holders` | Top-10 concentration (scoring penalty + "why" panel) |

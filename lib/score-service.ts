@@ -6,10 +6,31 @@ import {
   getTokenInfo,
   getTopHolders,
   getTrades,
+  getTradesRange,
   type TokenInfo,
   type TradeRow,
 } from "./coingecko";
 import { buildScore, type ScoreResult } from "./score";
+
+/**
+ * The trade window the score reads. "live" is the default: the 300 most
+ * recent trades of at least $100, whatever span that covers. The others read
+ * a fixed lookback via the trades/range endpoint instead. 30 days is the
+ * longest window the CoinGecko range endpoint allows per call, so there is
+ * no 1y option — a year would need a dozen chained calls for little signal.
+ */
+export type RangeKey = "live" | "30m" | "1h" | "24h";
+
+export const RANGE_MS: Record<Exclude<RangeKey, "live">, number> = {
+  "30m": 30 * 60_000,
+  "1h": 60 * 60_000,
+  "24h": 24 * 60 * 60_000,
+};
+
+/** Unknown or missing values fall back to "live" rather than failing the score. */
+export function parseRange(value: string | null): RangeKey {
+  return value === "30m" || value === "1h" || value === "24h" ? value : "live";
+}
 
 export interface TokenScorePayload {
   token: TokenInfo;
@@ -22,13 +43,18 @@ export interface TokenScorePayload {
  * API: token trades (wallet-level), the 7-day holders chart and top holders,
  * plus the Coins API for the 24h price change shown on the card. "New money"
  * is checked against each buyer wallet's 29-day trade history, so a wallet
- * that has traded the token before does not count as fresh demand.
+ * that has traded the token before does not count as fresh demand. The range
+ * only changes which trades are read — holder growth always uses the 7-day
+ * chart, and the card shows the actual window covered, which for a hot token
+ * on 24h is shorter than a day because the range fetch is capped.
  */
-export async function scoreToken(address: string): Promise<TokenScorePayload> {
+export async function scoreToken(address: string, range: RangeKey = "live"): Promise<TokenScorePayload> {
   const token = await getTokenInfo(address);
 
   const [trades, holders, top, market] = await Promise.all([
-    getTrades(address),
+    range === "live"
+      ? getTrades(address)
+      : getTradesRange(address, Date.now() - RANGE_MS[range], Date.now()),
     getHoldersChart(address, 7),
     getTopHolders(address),
     token.coingeckoCoinId ? getCoinMarket(token.coingeckoCoinId) : Promise.resolve(null),
