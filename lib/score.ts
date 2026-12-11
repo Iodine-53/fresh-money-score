@@ -30,6 +30,12 @@ export interface Metrics extends WindowStats {
   windowEnd: string | null;
   windowHours: number;
   minTradeSizeUsd: number;
+  /** Wallets confirmed trading this token for the first time in the 29 days before the window. */
+  firstTimeBuyers: number;
+  /** Buy volume from those first-time wallets (plus the in-window fallback for wallets whose history check failed). */
+  firstTimeBuyVolumeUsd: number;
+  /** True when the 29-day history check failed for at least one buyer, so part of newMoneyPct falls back to the in-window read. */
+  historyDegraded: boolean;
 }
 
 export interface ScoreResult {
@@ -42,7 +48,7 @@ export interface ScoreResult {
   components: { freshMoney: number | null; cleanliness: number | null; holderGrowth: number | null };
 }
 
-const MIN_TRADES_FOR_SCORE = 5;
+const MIN_TRADES_FOR_SCORE = 30;
 const MIN_TRADE_SIZE_USD = 100;
 
 function clamp(value: number, min: number, max: number): number {
@@ -52,11 +58,14 @@ function clamp(value: number, min: number, max: number): number {
 /**
  * Wallet-level split of one trade window.
  *
- * "New money" = buy volume that came from wallets which only bought and never
- * sold the token back inside the window. "Recycled" = volume from wallets that
- * appear on both sides (a buy and a sell), which is what round-trip / wash
- * trading looks like from the outside, plus trades CoinGecko flags as
- * anomalous.
+ * This is the within-window read: "new money" here means buy volume from
+ * wallets which only bought and never sold the token back inside the window.
+ * "Recycled" = volume from wallets that appear on both sides (a buy and a
+ * sell), which is what round-trip / wash trading looks like from the
+ * outside, plus trades CoinGecko flags as anomalous. The score itself uses a
+ * stricter definition (see buildScore): first-time buyers over the 29 days
+ * before the window, with this within-window split as the fallback when a
+ * wallet's history check fails.
  */
 export function analyzeWindow(trades: TradeRow[]): WindowStats {
   const buyers = new Set<string>();
@@ -133,7 +142,7 @@ export function holderGrowth(points: HolderPoint[]): {
 
 /** 0–100 for "how much of this window is fresh demand". */
 function freshMoneyComponent(newMoneyPct: number): number {
-  // 60%+ of buy volume from one-way wallets earns full marks.
+  // 60%+ of buy volume from first-time buyers earns full marks.
   return clamp(newMoneyPct / 60, 0, 1) * 100;
 }
 
@@ -177,11 +186,44 @@ function trendCopy(delta: number, direction: Direction, newMoneyPct: number): st
     : "Steady, but with no fresh buying to speak of";
 }
 
+/**
+ * Share of buy volume in a slice from first-time buyers (same definition as
+ * the score; falls back to the in-window one-way read when a wallet's history
+ * is unknown). `allSellers` is the whole window's seller set, so the fallback
+ * is consistent across halves — a wallet that bought in one half and sold in
+ * the other is not fresh in either. Returns null when the slice has no buy
+ * volume, so the trend stays flat instead of guessing from an empty half.
+ */
+function firstTimeShare(
+  slice: TradeRow[],
+  firstTime: Map<string, boolean | null>,
+  allSellers: Set<string>,
+): number | null {
+  let buyVol = 0;
+  let ftVol = 0;
+  for (const t of slice) {
+    if (t.kind === "buy") buyVol += t.volumeUsd;
+  }
+  if (buyVol <= 0) return null;
+  for (const t of slice) {
+    if (t.kind !== "buy" || !t.wallet) continue;
+    const status = firstTime.get(t.wallet) ?? null;
+    if (status === true || (status === null && !allSellers.has(t.wallet))) ftVol += t.volumeUsd;
+  }
+  return (ftVol / buyVol) * 100;
+}
+
 export function buildScore(input: {
   trades: TradeRow[];
   holders: HolderPoint[];
   top10Pct: number | null;
   symbol: string;
+  /**
+   * wallet → true if it traded this token for the first time in the 29 days
+   * before the window, false if it traded before, null if the history check
+   * failed for that wallet (falls back to the in-window one-way read).
+   */
+  firstTime: Map<string, boolean | null>;
 }): ScoreResult {
   const trades = [...input.trades].sort((a, b) => a.ts - b.ts);
   const stats = analyzeWindow(trades);
@@ -190,23 +232,66 @@ export function buildScore(input: {
   const windowEnd = trades.length ? new Date(trades[trades.length - 1].ts).toISOString() : null;
   const windowHours = trades.length ? (trades[trades.length - 1].ts - trades[0].ts) / 3_600_000 : 0;
 
-  // Earlier vs recent halves of the same window → the ↑/↓ trend.
+  // "New money" = buy volume from wallets trading this token for the first
+  // time in the 29 days before the window. When the history check failed for
+  // a wallet, fall back to the in-window read (one-way buyer) instead of
+  // guessing, and flag the score as degraded.
+  const buyers = new Set<string>();
+  const sellers = new Set<string>();
+  for (const t of trades) {
+    if (t.wallet) (t.kind === "buy" ? buyers : sellers).add(t.wallet);
+  }
+  let firstTimeBuyers = 0;
+  let firstTimeBuyVolumeUsd = 0;
+  let historyDegraded = false;
+  for (const w of buyers) if (input.firstTime.get(w) === true) firstTimeBuyers += 1;
+  for (const t of trades) {
+    // A trade with no signing wallet cannot be attributed: it is neither
+    // fresh money nor a failed check, so it stays out of both.
+    if (t.kind !== "buy" || !t.wallet) continue;
+    const status = input.firstTime.get(t.wallet) ?? null;
+    if (status === null) historyDegraded = true;
+    if (status === true || (status === null && !sellers.has(t.wallet))) {
+      firstTimeBuyVolumeUsd += t.volumeUsd;
+    }
+  }
+  // Volume-weighted, with a wallet-count fallback when there is no buy volume.
+  // The count fallback mirrors the volume rule (first-time, plus unknown
+  // one-way wallets) so the two paths cannot disagree.
+  const newMoneyPct =
+    stats.buyVolumeUsd > 0
+      ? (firstTimeBuyVolumeUsd / stats.buyVolumeUsd) * 100
+      : buyers.size > 0
+        ? ([...buyers].filter(
+            (w) =>
+              input.firstTime.get(w) === true ||
+              ((input.firstTime.get(w) ?? null) === null && !sellers.has(w)),
+          ).length /
+            buyers.size) *
+          100
+        : 0;
+
+  // Earlier vs recent halves of the same window → the ↑/↓ trend, on the
+  // first-time share of buying (same definition as the score itself).
   let direction: Direction = "flat";
   let delta = 0;
   if (trades.length >= 10) {
     const mid = Math.floor(trades.length / 2);
-    const earlier = analyzeWindow(trades.slice(0, mid));
-    const recent = analyzeWindow(trades.slice(mid));
-    delta =
-      (recent.newMoneyPct - earlier.newMoneyPct) * 0.6 +
-      (earlier.recycledPct - recent.recycledPct) * 0.4;
-    if (delta >= 5) direction = "up";
-    else if (delta <= -5) direction = "down";
+    const earlierFT = firstTimeShare(trades.slice(0, mid), input.firstTime, sellers);
+    const recentFT = firstTimeShare(trades.slice(mid), input.firstTime, sellers);
+    if (earlierFT !== null && recentFT !== null) {
+      const earlier = analyzeWindow(trades.slice(0, mid));
+      const recent = analyzeWindow(trades.slice(mid));
+      delta =
+        (recentFT - earlierFT) * 0.6 + (earlier.recycledPct - recent.recycledPct) * 0.4;
+      if (delta >= 5) direction = "up";
+      else if (delta <= -5) direction = "down";
+    }
   }
 
   const hasEnoughTrades = stats.trades >= MIN_TRADES_FOR_SCORE;
   let score: number | null = null;
-  let fresh = freshMoneyComponent(stats.newMoneyPct);
+  let fresh = freshMoneyComponent(newMoneyPct);
   let clean = cleanlinessComponent(stats.recycledPct);
   let growthScore = growthComponent(growth.pct);
 
@@ -228,17 +313,24 @@ export function buildScore(input: {
   } else {
     story =
       `${input.symbol} turned over ${formatUsdCompact(stats.totalVolumeUsd)} in trades over the last ${formatWindow(windowHours)}, ` +
-      `but just ${formatSharePct(stats.newMoneyPct)} of buying came from wallets that did not sell back — ` +
+      `but just ${formatSharePct(newMoneyPct)} of buying came from wallets trading it for the first time in 29 days — ` +
       `${formatSharePct(stats.recycledPct)} of all volume came from wallets that both bought and sold the same token — ` +
       `and ${growthPhrase(growth.pct)}.`;
+    if (historyDegraded) {
+      story += ` The 29-day history check was incomplete for some wallets, so part of the new-money read falls back to the in-window picture.`;
+    }
   }
 
   return {
     score,
     band: bandFor(score),
-    trend: { direction, delta, label: trendCopy(delta, direction, stats.newMoneyPct) },
+    trend: { direction, delta, label: trendCopy(delta, direction, newMoneyPct) },
     metrics: {
       ...stats,
+      newMoneyPct,
+      firstTimeBuyers,
+      firstTimeBuyVolumeUsd,
+      historyDegraded,
       holderGrowthPct: growth.pct,
       holderCountStart: growth.start,
       holderCountEnd: growth.end,

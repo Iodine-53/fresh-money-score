@@ -207,17 +207,21 @@ export async function getTrades(address: string, minVolumeUsd = 100): Promise<Tr
     60,
   );
   const rows = body.data ?? [];
-  return rows.map((row) => {
-    const a = row.attributes as Record<string, any>;
-    return {
-      kind: a.kind === "sell" ? "sell" : "buy",
-      ts: Date.parse(a.block_timestamp),
-      wallet: String(a.tx_from_address ?? ""),
-      volumeUsd: num(a.volume_in_usd) ?? 0,
-      poolDex: String(a.pool_dex ?? ""),
-      anomalous: Boolean(a.is_anomalous),
-    };
-  });
+  return rows
+    .map((row) => {
+      const a = row.attributes as Record<string, any>;
+      return {
+        kind: a.kind === "sell" ? "sell" : "buy",
+        ts: Date.parse(a.block_timestamp),
+        wallet: String(a.tx_from_address ?? ""),
+        volumeUsd: num(a.volume_in_usd) ?? 0,
+        poolDex: String(a.pool_dex ?? ""),
+        anomalous: Boolean(a.is_anomalous),
+      };
+    })
+    // A bad timestamp would poison every downstream time computation (window
+    // start, history range), so drop the row instead of carrying NaN.
+    .filter((t) => Number.isFinite(t.ts));
 }
 
 /** GET /onchain/networks/solana/tokens/{address}/holders_chart */
@@ -262,6 +266,84 @@ export async function getTopHolders(address: string): Promise<TopHoldersData> {
     }
     throw err;
   }
+}
+
+/* ------------------------------------------- 29-day first-time check */
+
+/**
+ * GET /onchain/networks/solana/wallets/{address}/trades?token=...&from=...&to=...
+ *
+ * First page only (per_page=1): existence is the answer. Returns true when the
+ * wallet traded this token inside [from, to], false when it did not, and null
+ * when the check itself failed, so the caller can fall back to the in-window
+ * read instead of guessing. A 404/400 means "no record for that wallet" and
+ * counts as no prior trades.
+ */
+export async function walletTradedTokenBefore(
+  wallet: string,
+  token: string,
+  fromISO: string,
+  toISO: string,
+): Promise<boolean | null> {
+  try {
+    const body = await cgGet<{ data?: Record<string, unknown>[] }>(
+      `/onchain/networks/solana/wallets/${wallet}/trades`,
+      { token, from: fromISO, to: toISO, per_page: 1 },
+      3600,
+    );
+    return (body.data?.length ?? 0) > 0;
+  } catch (err) {
+    // 404 means "no record for that wallet" → no prior trades. Anything else
+    // (400 malformed request, 429, 401/403, network) is unknown, not proof of
+    // first-time — the caller falls back instead of counting fresh money.
+    if (err instanceof ApiError && err.status === 404) return false;
+    return null;
+  }
+}
+
+/** ISO `YYYY-MM-DDTHH:MM` (the docs' recommended format), hour-floored so the Data Cache key is stable within the hour. Flooring (not ceiling) is deliberate: `to` must not pass the window start, or a wallet whose first-ever trade lands inside the current window would wrongly count as "traded before". The price is a 0–59 minute blind spot at the edge of a 29-day lookback — negligible. */
+function toHourISO(ms: number): string {
+  const d = new Date(ms);
+  d.setUTCMinutes(0, 0, 0);
+  return d.toISOString().slice(0, 16);
+}
+
+const HISTORY_LOOKBACK_DAYS = 29;
+const HISTORY_CONCURRENCY = 10;
+
+/**
+ * For each buyer wallet, did it trade this token in the 29 days before the
+ * current trade window? Returns wallet → true (first-time) / false (traded
+ * before) / null (check failed — caller falls back to the in-window read).
+ * History is a fixed past range, so it is cached for an hour; wallets are
+ * checked in parallel, ten at a time, to keep the score route fast.
+ */
+export async function checkFirstTimeBuyers(
+  buyers: string[],
+  token: string,
+  windowStartMs: number,
+): Promise<Map<string, boolean | null>> {
+  const out = new Map<string, boolean | null>();
+  if (buyers.length === 0) return out;
+  const to = toHourISO(windowStartMs);
+  const from = toHourISO(windowStartMs - HISTORY_LOOKBACK_DAYS * 24 * 3_600_000);
+  for (let i = 0; i < buyers.length; i += HISTORY_CONCURRENCY) {
+    const chunk = buyers.slice(i, i + HISTORY_CONCURRENCY);
+    const results = await Promise.all(
+      chunk.map((wallet) => walletTradedTokenBefore(wallet, token, from, to)),
+    );
+    chunk.forEach((wallet, j) => {
+      const traded = results[j];
+      out.set(wallet, traded === null ? null : !traded);
+    });
+    // A whole chunk of unknowns means a systemic failure (rate limit, bad
+    // key, outage) — stop firing more requests and let the rest fall back.
+    if (results.every((r) => r === null)) {
+      for (const wallet of buyers.slice(i + HISTORY_CONCURRENCY)) out.set(wallet, null);
+      break;
+    }
+  }
+  return out;
 }
 
 /** GET /onchain/wallets/{address}/balances?networks=solana */

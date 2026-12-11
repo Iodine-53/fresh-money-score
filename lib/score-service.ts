@@ -1,11 +1,13 @@
 import {
   ApiError,
+  checkFirstTimeBuyers,
   getCoinMarket,
   getHoldersChart,
   getTokenInfo,
   getTopHolders,
   getTrades,
   type TokenInfo,
+  type TradeRow,
 } from "./coingecko";
 import { buildScore, type ScoreResult } from "./score";
 
@@ -18,7 +20,9 @@ export interface TokenScorePayload {
 /**
  * One token → one honest score. Every number comes from the CoinGecko Onchain
  * API: token trades (wallet-level), the 7-day holders chart and top holders,
- * plus the Coins API for the 24h price change shown on the card.
+ * plus the Coins API for the 24h price change shown on the card. "New money"
+ * is checked against each buyer wallet's 29-day trade history, so a wallet
+ * that has traded the token before does not count as fresh demand.
  */
 export async function scoreToken(address: string): Promise<TokenScorePayload> {
   const token = await getTokenInfo(address);
@@ -43,9 +47,32 @@ export async function scoreToken(address: string): Promise<TokenScorePayload> {
     holders,
     top10Pct: top.top10Pct,
     symbol: token.symbol,
+    firstTime: await firstTimeFor(trades, address),
   });
 
   return { token, score, computedAt: new Date().toISOString() };
+}
+
+/** First-time map for the window's buyers, keyed by wallet. Empty when there is nothing to check. */
+async function firstTimeFor(trades: TradeRow[], address: string): Promise<Map<string, boolean | null>> {
+  if (trades.length === 0) return new Map();
+  const windowStartMs = Math.min(...trades.map((t) => t.ts));
+  if (!Number.isFinite(windowStartMs)) return new Map();
+  // Biggest buyers first: the score is volume-weighted, so the wallets that
+  // matter most get checked first. Beyond the cap, wallets stay unknown and
+  // fall back to the in-window read in buildScore.
+  const buyVolumeByWallet = new Map<string, number>();
+  for (const t of trades) {
+    if (t.kind === "buy" && t.wallet) {
+      buyVolumeByWallet.set(t.wallet, (buyVolumeByWallet.get(t.wallet) ?? 0) + t.volumeUsd);
+    }
+  }
+  const buyers = [...buyVolumeByWallet.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([wallet]) => wallet);
+  const checked = await checkFirstTimeBuyers(buyers.slice(0, 120), address, windowStartMs);
+  for (const wallet of buyers.slice(120)) checked.set(wallet, null);
+  return checked;
 }
 
 /** Same as scoreToken but never throws: used by "My Bag" so one thin coin cannot break the page. */

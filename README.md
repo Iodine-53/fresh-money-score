@@ -35,7 +35,7 @@ Deep links: `/?token=<mint>`, `/?bag=<wallet>` (opens straight onto that bag), `
 ## Quick start
 
 ```bash
-cd projects/fresh-money-score
+cd fresh-money-score
 cp .env.example .env.local        # then paste your CoinGecko Analyst key
 npm install
 npm run dev                       # http://localhost:3000
@@ -85,10 +85,18 @@ matching HTTP status (400 bad input, 404 unknown token/address, 429 CoinGecko ra
 All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
 
 1. **Trade window.** The **300 most recent trades of at least $100** for the token
-   (`/tokens/{address}/trades`). The $100 floor stretches the window from minutes to hours/days —
-   for BONK it covers ~17 hours. Each trade gives the signing wallet, side (buy/sell) and USD volume.
-2. **New money %** — share of **buy volume** that came from wallets that only bought and never sold
-   that token inside the window. (Falls back to wallet counts when there is no buy volume.)
+   (`/tokens/{address}/trades`). The $100 floor stretches the window from minutes to hours —
+   for hot tokens at peak it can be under an hour (observed ~57 minutes for BONK, WIF and JUP),
+   for quieter tokens it reaches hours or ~a day. Each trade gives the signing wallet, side
+   (buy/sell) and USD volume. Scores for different tokens therefore cover different spans —
+   the window is always shown on the card, and the score is a read on that window, not on the
+   token's whole history.
+2. **New money %** — share of **buy volume** that came from wallets trading the token for the
+   first time in the **29 days before the window** (`/networks/solana/wallets/{address}/trades`
+   with `token`, `from` and `to`). A wallet that traded the token before does not count as fresh
+   demand, even if it only bought inside the window. When the history check fails for a wallet,
+   that wallet falls back to the in-window read (bought and never sold back inside the window)
+   and the card flags the history as incomplete, instead of guessing.
 3. **Recycled / wash activity %** — share of **all volume** from wallets that appear on **both**
    sides of the tape (bought and sold the same token in the window), plus any trade CoinGecko flags
    as anomalous. This is what round-trip / wash trading looks like from the outside.
@@ -96,7 +104,7 @@ All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
 5. **Score**
 
    ```
-   score = 0.45 × freshMoney      (new money %, 60%+ earns full marks)
+   score = 0.45 × freshMoney      (new money %, first-time buyers, 60%+ earns full marks)
          + 0.30 × cleanliness     (100 − recycled %)
          + 0.25 × holderGrowth    (−4% → 0, +8% → 100)
          − concentration penalty  (top-10 holders above 60% of supply)
@@ -110,7 +118,11 @@ All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
 **Honest limits.** A wallet that bought and sold is *statistically* a round-trip, not proven wash
 trading — market makers look the same from the outside, which is why the app says "recycled / wash
 activity". `tx_from_address` is the signing wallet; aggregator routes can make one wallet appear on
-many pairs. This is a heuristic signal for consumers, **not financial advice**.
+many pairs. The window covers the 300 most recent ≥$100 trades, so its length varies with volume
+and two tokens' scores are not measured over identical spans. The 45/30/25 weights and the 60% /
+−4% / +8% calibration points are heuristic choices, not fitted to outcomes — there is no backtest
+yet, so the score is a principled heuristic, not a validated predictor. This is a heuristic signal
+for consumers, **not financial advice**.
 
 ## How the CoinGecko API is used
 
@@ -122,6 +134,7 @@ Base URL `https://pro-api.coingecko.com/api/v3`, header `x-cg-pro-api-key: $COIN
 | `/onchain/networks/solana/tokens/{address}` | Name, symbol, image, price, market cap, 24h volume |
 | `/onchain/networks/solana/tokens/multi/{addresses}` | One call for the icons/metadata of a wallet's holdings |
 | `/onchain/networks/solana/tokens/{address}/trades?trade_volume_in_usd_greater_than=100` | Wallet-level trades → new money, recycled volume, trend |
+| `/onchain/networks/solana/wallets/{address}/trades?token=…&from=…&to=…` | 29-day history per buyer wallet → first-time check (first page only, `per_page=1`) |
 | `/onchain/networks/solana/tokens/{address}/holders_chart?days=7` | 7-day holder count → holder growth |
 | `/onchain/networks/solana/tokens/{address}/top_holders` | Top-10 concentration (scoring penalty + "why" panel) |
 | `/onchain/wallets/{address}/balances?networks=solana` | "My Bag": wallet holdings and their value |

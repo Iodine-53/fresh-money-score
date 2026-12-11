@@ -116,8 +116,6 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
     if (new URLSearchParams(window.location.search).get("why") === "1") setOpen(true);
   }, []);
 
-  const rows = data.score.confidence === "low" && m.trades < 10;
-
   return (
     <div className="mt-7 border-t border-white/8 pt-5">
       <button
@@ -146,7 +144,7 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
               label="New money"
               value={m.newMoneyPct}
               display={formatSharePct(m.newMoneyPct)}
-              hint="Share of buy volume from wallets that bought and never sold back inside the window."
+              hint="Share of buy volume from wallets trading this token for the first time in the last 29 days."
               color="#B8F53B"
             />
             <MetricBar
@@ -190,6 +188,13 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
               </dd>
             </div>
             <div>
+              <dt className="text-muted">First-time buyers</dt>
+              <dd className="mt-0.5 font-mono text-slate-200">
+                {m.firstTimeBuyers} of {m.uniqueBuyers} buyers
+                {m.historyDegraded ? " · history incomplete" : ""}
+              </dd>
+            </div>
+            <div>
               <dt className="text-muted">Net buy pressure</dt>
               <dd className="mt-0.5 font-mono text-slate-200">
                 {m.netBuyVolumeUsd >= 0 ? "+" : "−"}
@@ -208,19 +213,12 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
             </div>
           </dl>
 
-          {rows && (
-            <p className="text-xs leading-relaxed text-amberish">
-              Only {m.trades} qualifying trades landed in this window, so treat the score as a sketch
-              rather than a read.
-            </p>
-          )}
-
           <p className="text-xs leading-relaxed text-muted">
             Score = 45% new money + 30% cleanliness (100 − recycled) + 25% 7-day holder growth, minus a
             small penalty when the top 10 wallets hold most of the supply. Trend compares the recent
             half of the window with the earlier half. Raw inputs:{" "}
-            <span className="text-slate-300">CoinGecko Onchain</span> token trades, holders chart and
-            top holders.
+            <span className="text-slate-300">CoinGecko Onchain</span> token trades, 29-day wallet
+            trade history, holders chart and top holders.
           </p>
         </div>
       )}
