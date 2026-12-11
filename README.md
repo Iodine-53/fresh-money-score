@@ -140,6 +140,10 @@ sold), and its first buy → first sell times.
    the window starts near launch, the card says "Launch hour"; otherwise it says "First hour in
    view", because for an older token the window's first hour is not the token's first hour.
 
+The card colours each headline number: red means the holders are working against a buyer
+(most underwater, very short holds, early buyers gone), green means they are on the buyer's
+side (few underwater, long holds, early buyers still in), amber sits between.
+
 **Limits.** "Holders" means net buyers inside the window — a wallet that bought before the
 window is invisible. The underwater read needs the current price and per-trade prices; when
 either is missing it reports nothing rather than guessing. The first-hour read is only the

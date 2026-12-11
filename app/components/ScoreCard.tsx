@@ -239,29 +239,56 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
   const p = data.score.people;
   if (!p) return null;
 
+  // Colour is the verdict at a glance: red means the holders are working
+  // against a buyer, green means they are on the buyer's side.
+  const underwaterColor =
+    p.underwaterHoldersPct === null
+      ? "text-slate-100"
+      : p.underwaterHoldersPct >= 50
+        ? "text-red-400"
+        : p.underwaterHoldersPct >= 25
+          ? "text-amber-400"
+          : "text-lime-400";
+  const holdColor =
+    p.medianHoldMinutes === null
+      ? "text-slate-100"
+      : p.medianHoldMinutes < 15
+        ? "text-red-400"
+        : p.medianHoldMinutes < 60
+          ? "text-amber-400"
+          : "text-lime-400";
+  const genesisColor =
+    p.genesisStillHoldingPct === null
+      ? "text-slate-100"
+      : p.genesisStillHoldingPct >= 70
+        ? "text-lime-400"
+        : p.genesisStillHoldingPct >= 40
+          ? "text-amber-400"
+          : "text-red-400";
+
   return (
     <div className="mt-7 border-t border-white/8 pt-5">
-      <p className="flex items-center gap-2 text-sm font-semibold text-slate-200">
-        <Info size={15} className="text-muted" />
+      <p className="flex items-center gap-2 text-base font-bold text-slate-100">
+        <Info size={17} className="text-muted" />
         People Check
       </p>
-      <p className="mt-1 text-xs leading-relaxed text-muted">
+      <p className="mt-1 text-sm leading-relaxed text-muted">
         Not the price — the people holding it. All three read the same trade window as the score.
       </p>
 
       <div className="mt-5 grid gap-5 sm:grid-cols-3">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Underwater</p>
+          <p className="text-sm font-semibold uppercase tracking-wide text-slate-300">Underwater</p>
           {p.underwaterHoldersPct === null ? (
             <p className="mt-2 text-sm leading-relaxed text-slate-300">
               Not enough data to tell who is underwater yet.
             </p>
           ) : (
             <>
-              <p className="mt-2 text-lg font-semibold leading-tight text-slate-100">
+              <p className={`mt-2 text-2xl font-bold leading-tight ${underwaterColor}`}>
                 {formatSharePct(p.underwaterHoldersPct)} of holders underwater
               </p>
-              <p className="mt-1 text-xs leading-relaxed text-muted">
+              <p className="mt-1 text-sm leading-relaxed text-muted">
                 {p.breakEvenWallUsd !== null
                   ? `Break-even wall ${formatPrice(p.breakEvenWallUsd)} — the price this token must reach for them to sell without a loss.`
                   : "No break-even wall to show."}{" "}
@@ -273,17 +300,17 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
         </div>
 
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Musical chairs</p>
+          <p className="text-sm font-semibold uppercase tracking-wide text-slate-300">Musical chairs</p>
           {p.medianHoldMinutes === null ? (
             <p className="mt-2 text-sm leading-relaxed text-slate-300">
               Too few wallets sold to measure holding time.
             </p>
           ) : (
             <>
-              <p className="mt-2 text-lg font-semibold leading-tight text-slate-100">
+              <p className={`mt-2 text-2xl font-bold leading-tight ${holdColor}`}>
                 Median hold {formatHold(p.medianHoldMinutes)}
               </p>
-              <p className="mt-1 text-xs leading-relaxed text-muted">
+              <p className="mt-1 text-sm leading-relaxed text-muted">
                 {p.sellersPct !== null ? `${formatSharePct(p.sellersPct)} of buyers already sold after buying. ` : ""}
                 Short holds mean flippers, not holders.
               </p>
@@ -292,17 +319,17 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
         </div>
 
         <div>
-          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Genesis buyers</p>
+          <p className="text-sm font-semibold uppercase tracking-wide text-slate-300">Genesis buyers</p>
           {p.genesisBuyers === 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-slate-300">
               No buyers in the first hour we can see.
             </p>
           ) : (
             <>
-              <p className="mt-2 text-lg font-semibold leading-tight text-slate-100">
+              <p className={`mt-2 text-2xl font-bold leading-tight ${genesisColor}`}>
                 {p.genesisBuyers} first-hour buyer{p.genesisBuyers === 1 ? "" : "s"}
               </p>
-              <p className="mt-1 text-xs leading-relaxed text-muted">
+              <p className="mt-1 text-sm leading-relaxed text-muted">
                 {p.genesisStillHoldingPct !== null
                   ? `${formatSharePct(p.genesisStillHoldingPct)} still holding · ${formatUsdCompact(p.genesisBuyVolumeUsd)} bought in that hour. `
                   : ""}
@@ -313,7 +340,7 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
         </div>
       </div>
 
-      <p className="mt-4 text-xs leading-relaxed text-muted">
+      <p className="mt-4 text-sm leading-relaxed text-muted">
         “Holders” here means wallets that bought more than they sold inside the window. A wallet
         that bought before the window is invisible to this read.
       </p>
