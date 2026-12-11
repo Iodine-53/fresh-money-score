@@ -19,6 +19,10 @@ export interface WindowStats {
   netBuyVolumeUsd: number;
   anomalousTrades: number;
   anomalousVolumeUsd: number;
+  /** % of the window's trades that landed in the densest single 60-second span. */
+  burstSharePct: number;
+  /** True when the window is big enough to judge (30+ trades) and over 40% of it landed in one minute. */
+  burstDriven: boolean;
 }
 
 export interface Metrics extends WindowStats {
@@ -48,6 +52,8 @@ export interface ScoreResult {
   components: { freshMoney: number | null; cleanliness: number | null; holderGrowth: number | null };
   people: PeopleCheck | null;
   momentum: Momentum | null;
+  /** Honest interval around the score (see buildScore). Null when the score is withheld. */
+  scoreRange: [number, number] | null;
 }
 
 export type MomentumLabel = "accelerating" | "steady" | "declining";
@@ -153,6 +159,21 @@ export function analyzeWindow(trades: TradeRow[]): WindowStats {
   const totalVolumeUsd = buyVolumeUsd + sellVolumeUsd;
   const oneWayBuyers = buyers.size - roundTrip.size;
 
+  // Burst: the densest 60-second span (sliding window, so a burst straddling
+  // a clock minute is not split). A burst can be genuine news, not
+  // manipulation — the flag only says the score leans on one minute of
+  // trading, so read it with care.
+  const sorted = [...trades].sort((a, b) => a.ts - b.ts);
+  let maxInMinute = 0;
+  let j = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    if (j < i) j = i;
+    while (j < sorted.length && sorted[j].ts - sorted[i].ts < 60_000) j++;
+    maxInMinute = Math.max(maxInMinute, j - i);
+  }
+  const burstSharePct = trades.length > 0 ? (maxInMinute / trades.length) * 100 : 0;
+  const burstDriven = trades.length >= MIN_TRADES_FOR_SCORE && burstSharePct > 40;
+
   return {
     trades: trades.length,
     buyVolumeUsd,
@@ -174,6 +195,8 @@ export function analyzeWindow(trades: TradeRow[]): WindowStats {
     netBuyVolumeUsd: buyVolumeUsd - sellVolumeUsd,
     anomalousTrades,
     anomalousVolumeUsd,
+    burstSharePct,
+    burstDriven,
   };
 }
 
@@ -522,6 +545,7 @@ export function buildScore(input: {
   }
   let firstTimeBuyers = 0;
   let firstTimeBuyVolumeUsd = 0;
+  let firstTimeConfirmedVolumeUsd = 0;
   let historyDegraded = false;
   for (const w of buyers) if (input.firstTime.get(w) === true) firstTimeBuyers += 1;
   for (const t of trades) {
@@ -530,6 +554,7 @@ export function buildScore(input: {
     if (t.kind !== "buy" || !t.wallet) continue;
     const status = input.firstTime.get(t.wallet) ?? null;
     if (status === null) historyDegraded = true;
+    if (status === true) firstTimeConfirmedVolumeUsd += t.volumeUsd;
     if (status === true || (status === null && !sellers.has(t.wallet))) {
       firstTimeBuyVolumeUsd += t.volumeUsd;
     }
@@ -570,6 +595,7 @@ export function buildScore(input: {
 
   const hasEnoughTrades = stats.trades >= MIN_TRADES_FOR_SCORE;
   let score: number | null = null;
+  let scoreRange: [number, number] | null = null;
   let fresh = freshMoneyComponent(newMoneyPct);
   let clean = cleanlinessComponent(stats.recycledPct);
   let growthScore = growthComponent(growth.pct);
@@ -579,6 +605,35 @@ export function buildScore(input: {
     // Whale-heavy supply is easier to move and easier to fake: small penalty.
     if (input.top10Pct !== null) raw -= Math.max(0, input.top10Pct - 60) * 0.3;
     score = Math.round(clamp(raw, 0, 100));
+
+    // The score range: a single number overstates precision on thin data,
+    // so the score carries an honest interval. The half-width shrinks with
+    // sample size (15 at 30 trades, 5 at 100, 2 at 300+). When the 29-day
+    // history check failed for some wallets, the low end also extends to the
+    // pessimistic score — the same formula with unknown wallets counted as
+    // NOT fresh — because that is the real uncertainty the fallback hides.
+    const halfWidth =
+      stats.trades <= 30
+        ? 15
+        : stats.trades < 100
+          ? 15 - ((stats.trades - 30) / 70) * 10
+          : stats.trades < 300
+            ? 5 - ((stats.trades - 100) / 200) * 3
+            : 2;
+    let lo = clamp(score - halfWidth, 0, 100);
+    const hi = clamp(score + halfWidth, 0, 100);
+    if (historyDegraded) {
+      const newMoneyPctPess =
+        stats.buyVolumeUsd > 0
+          ? (firstTimeConfirmedVolumeUsd / stats.buyVolumeUsd) * 100
+          : buyers.size > 0
+            ? (firstTimeBuyers / buyers.size) * 100
+            : 0;
+      let rawPess = 0.45 * freshMoneyComponent(newMoneyPctPess) + 0.3 * clean + 0.25 * growthScore;
+      if (input.top10Pct !== null) rawPess -= Math.max(0, input.top10Pct - 60) * 0.3;
+      lo = Math.min(lo, Math.round(clamp(rawPess, 0, 100)));
+    }
+    scoreRange = [Math.round(lo), Math.round(hi)];
   }
 
   const confidence: Confidence =
@@ -628,5 +683,6 @@ export function buildScore(input: {
     },
     people: analyzePeople(trades, input.holders, input.priceUsd),
     momentum: analyzeMomentum(trades, input.firstTime, sellers),
+    scoreRange,
   };
 }

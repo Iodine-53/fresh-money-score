@@ -33,6 +33,12 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   to the last, with an Accelerating / Steady / Declining badge.
 - **Net inflow** — buy volume minus sell volume in the window, shown on the card: positive means
   more money entered than left.
+- **Score range on thin data** — when confidence is medium (30–99 trades, or missing holder
+  history) the ring shows a likely range (say 58–72) instead of one precise-looking number; the
+  range narrows as the trade count grows, and stretches down to the pessimistic score when the
+  29-day history check was incomplete.
+- **Burst detection** — when over 40% of a window's trades land in a single minute, the card
+  flags it as burst-driven: the score leans on a short burst, so read it with care.
 - **My Bag** — connect a wallet (Phantom / Solflare) or paste any Solana address (there is a
   one-click sample wallet) to score the biggest non-stablecoin position in that wallet.
 - **Share / Blink** — copies a shareable link, and the app is a **Solana Action (Blink)** endpoint
@@ -129,6 +135,15 @@ All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
    the **earlier half**; a ≥5-point swing sets the arrow.
 7. **Confidence** — `high` with ≥100 trades and holder history, `medium` with ≥30, otherwise `low`.
    Below 30 trades the score is withheld (`null`) rather than guessed, and the story says so.
+8. **Score range** — when a score exists it carries an interval, not just a point. The half-width
+   shrinks with sample size (±15 at 30 trades, ±5 at 100, ±2 at 300+). When the 29-day history
+   check failed for some wallets, the low end extends to the pessimistic score — the same formula
+   with unknown wallets counted as NOT fresh. The card shows the range instead of the number when
+   confidence is medium; on high confidence it shows the number.
+9. **Burst detection** — the densest 60-second span of the window (sliding window, so a burst
+   straddling a clock minute is not split). Over 40% of trades in one minute with 30+ trades
+   flags the window as burst-driven. A burst can be genuine news, not manipulation — the flag
+   only says the score leans on one minute of trading.
 
 ## People Check
 

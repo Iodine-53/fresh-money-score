@@ -24,12 +24,23 @@ import {
 } from "@/lib/format";
 import { BAND_STYLE, BandBadge, MetricBar, TrendPill } from "./ui";
 
-function ScoreRing({ score, band }: { score: number | null; band: Band }) {
+function ScoreRing({
+  score,
+  band,
+  range,
+}: {
+  score: number | null;
+  band: Band;
+  range: [number, number] | null;
+}) {
   const size = 184;
   const stroke = 11;
   const radius = (size - stroke) / 2;
   const circumference = 2 * Math.PI * radius;
-  const progress = score === null ? 0 : Math.max(0, Math.min(100, score)) / 100;
+  // The arc follows the midpoint when the score is a range.
+  const progressValue = range !== null ? (range[0] + range[1]) / 2 : score;
+  const progress =
+    progressValue === null ? 0 : Math.max(0, Math.min(100, progressValue)) / 100;
 
   return (
     <div className="relative grid shrink-0 place-items-center" style={{ width: size, height: size }}>
@@ -56,10 +67,23 @@ function ScoreRing({ score, band }: { score: number | null; band: Band }) {
         />
       </svg>
       <div className="absolute inset-0 grid place-content-center text-center">
-        <span className="text-[54px] font-semibold leading-none tabular-nums tracking-tight">
-          {score ?? "–"}
-        </span>
-        <span className="mt-1.5 text-[10px] uppercase tracking-[0.24em] text-muted">of 100</span>
+        {range !== null ? (
+          <>
+            <span className="text-[30px] font-semibold leading-none tabular-nums tracking-tight">
+              {range[0]}–{range[1]}
+            </span>
+            <span className="mt-1.5 text-[10px] uppercase tracking-[0.24em] text-muted">
+              likely range
+            </span>
+          </>
+        ) : (
+          <>
+            <span className="text-[54px] font-semibold leading-none tabular-nums tracking-tight">
+              {score ?? "–"}
+            </span>
+            <span className="mt-1.5 text-[10px] uppercase tracking-[0.24em] text-muted">of 100</span>
+          </>
+        )}
       </div>
     </div>
   );
@@ -221,7 +245,10 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
           <p className="text-xs leading-relaxed text-muted">
             Score = 45% new money + 30% cleanliness (100 − recycled) + 25% 7-day holder growth, minus a
             small penalty when the top 10 wallets hold most of the supply. Trend compares the recent
-            half of the window with the earlier half. Raw inputs:{" "}
+            half of the window with the earlier half. On thin data (medium confidence) the ring shows
+            a likely range instead of one number — the range widens as the trade count falls, and
+            stretches down to the pessimistic score when the 29-day history check was incomplete. A
+            burst-driven flag means over 40% of trades landed in a single minute. Raw inputs:{" "}
             <span className="text-slate-300">CoinGecko Onchain</span> token trades, 29-day wallet
             trade history, holders chart and top holders.
           </p>
@@ -473,7 +500,11 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
 
       <div className="p-6 sm:p-7">
         <div className="flex flex-col items-start gap-7 sm:flex-row sm:items-center sm:gap-8">
-          <ScoreRing score={score.score} band={score.band} />
+          <ScoreRing
+            score={score.score}
+            band={score.band}
+            range={score.confidence === "medium" ? score.scoreRange : null}
+          />
 
           <div className="min-w-0 flex-1">
             <p className="text-[10px] uppercase tracking-[0.26em] text-muted">Fresh Money Score</p>
@@ -500,6 +531,15 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
                 — buy volume minus sell volume. Positive means more money entered than left.
               </span>
             </p>
+            {score.metrics.burstDriven && (
+              <p className="mt-1 text-xs leading-relaxed">
+                <span className="font-semibold text-amber-400">Burst-driven: </span>
+                <span className="text-muted">
+                  {formatSharePct(score.metrics.burstSharePct)} of trades landed in a single
+                  minute, so this score leans on a short burst — read it with care.
+                </span>
+              </p>
+            )}
           </div>
         </div>
 
