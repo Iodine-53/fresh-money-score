@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { ScoreResponse } from "./api-types";
 import type { Band, Confidence, MomentumLabel } from "@/lib/score";
-import { BAND_COPY, FLOW_CAP_SCORE, SMART_MONEY_MIN_TOKENS, THIN_CAP_SCORE, flowTension, slippagePctForSell } from "@/lib/score";
+import { BAND_COPY, FLOW_CAP_SCORE, SINGLE_WALLET_SHARE_PCT, SMART_MONEY_MIN_TOKENS, THIN_CAP_SCORE, flowTension, slippagePctForSell } from "@/lib/score";
 import {
   formatPct,
   formatPrice,
@@ -281,13 +281,19 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
             {data.score.momentum !== null && data.score.momentum.thin
               ? `, thin fresh data (${data.score.momentum.freshBuyers} fresh buyer${data.score.momentum.freshBuyers === 1 ? "" : "s"})`
               : ""}
+            {data.score.metrics.topFreshBuyerSharePct !== null &&
+            data.score.metrics.topFreshBuyerSharePct >= SINGLE_WALLET_SHARE_PCT
+              ? `, one wallet ${formatSharePct(data.score.metrics.topFreshBuyerSharePct)} of fresh buying`
+              : ""}
             {data.score.flowCapped ? `, flow capped at ${FLOW_CAP_SCORE}` : ""}
+            {data.score.thinCapped ? `, capped at ${THIN_CAP_SCORE}` : ""}
             .
-            On thin data (medium or low confidence) the ring shows a likely range instead of one number — the
+            On medium or low confidence the ring shows a likely range instead of one number — the
             range widens as the trade count falls, widens further when fewer than 15 fresh buyers
-            appear, and stretches down to the pessimistic score when
-            the 29-day history check was incomplete. A burst-driven flag means over 40% of trades
-            landed in a single minute. Raw inputs:{" "}
+            appear or one wallet accounts for {SINGLE_WALLET_SHARE_PCT}%+ of fresh buying (pulling
+            the lower bound down toward the excluding-top-buyer score), and stretches down to the
+            pessimistic score when the 29-day history check was incomplete. A burst-driven flag
+            means over 40% of trades landed in a single minute. Raw inputs:{" "}
             <span className="text-slate-300">CoinGecko Onchain</span> token trades, 29-day wallet
             trade history, holders chart and top holders.
           </p>
@@ -311,15 +317,21 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
   if (!p) return null;
 
   // Colour is the verdict at a glance: red means the holders are working
-  // against a buyer, green means they are on the buyer's side.
+  // against a buyer, green means they are on the buyer's side. When the
+  // priced holders cover under half of total buy volume, mute Underwater to
+  // neutral grey so a thin slice does not look like a full-window verdict.
+  const lowUnderwaterCoverage =
+    p.holdersBuyVolumeSharePct !== null && p.holdersBuyVolumeSharePct < 50;
   const underwaterColor =
     p.underwaterHoldersPct === null
       ? "text-slate-100"
-      : p.underwaterHoldersPct >= 50
-        ? "text-red-400"
-        : p.underwaterHoldersPct >= 25
-          ? "text-amber-400"
-          : "text-lime-400";
+      : lowUnderwaterCoverage
+        ? "text-slate-300"
+        : p.underwaterHoldersPct >= 50
+          ? "text-red-400"
+          : p.underwaterHoldersPct >= 25
+            ? "text-amber-400"
+            : "text-lime-400";
   const holdColor =
     p.medianHoldMinutes === null
       ? "text-slate-100"
@@ -381,7 +393,9 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
                     volume
                     {p.holdersBuyVolumeSharePct < 10
                       ? " — a thin slice: most buying in this window came from wallets that also sold."
-                      : "."}
+                      : p.holdersBuyVolumeSharePct < 50
+                        ? " — under half of buy volume (headline muted because most buying came from wallets that also sold)."
+                        : "."}
                   </>
                 )}
                 {p.holdersCount < 30 && (
@@ -477,9 +491,13 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
   const m = data.score.momentum;
   if (!m) return null;
 
-  const copy = MOMENTUM_COPY[m.label];
+  const effectiveLabel = m.effectiveLabel;
+  const effectiveChangePct = m.effectiveChangePct;
+  const copy = effectiveLabel ? MOMENTUM_COPY[effectiveLabel] : null;
   const max = Math.max(...m.bucketsUsd, 1);
   const lastBuyers = m.bucketsBuyers[3];
+  const singleWalletDominated =
+    m.topFreshBuyerSharePct !== null && m.topFreshBuyerSharePct >= SINGLE_WALLET_SHARE_PCT;
 
   return (
     <div className="mt-7 border-t border-white/8 pt-5">
@@ -488,18 +506,18 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
         Fresh Volume Momentum
       </p>
       <div className="mt-3 flex flex-wrap items-baseline gap-3">
-        {m.thin ? (
-          // A bold green/red percentage on fewer than 15 fresh buyers is
-          // noise presented as a verdict — the fitted line flips sign as
-          // the window rolls. Hide the headline and say so; the bars are
-          // the data, and the thin note below says why there is no number.
+        {m.headlineSource === "suppressed" || !copy ? (
+          // A bold green/red percentage on fewer than 15 fresh buyers (or when
+          // removing a 50%+ single wallet leaves fewer than 15) is noise
+          // presented as a verdict. Hide the headline and say why; the bars
+          // remain as the raw data.
           <p className="text-2xl font-bold leading-tight text-slate-400">Not enough data</p>
         ) : (
           <>
             <p className={`text-2xl font-bold leading-tight ${copy.color}`}>
-              {m.changePct === null
+              {effectiveChangePct === null
                 ? "From zero"
-                : `${(Math.round(m.changePct) || 0) >= 0 ? "+" : ""}${Math.round(m.changePct) || 0}%`}
+                : `${(Math.round(effectiveChangePct) || 0) >= 0 ? "+" : ""}${Math.round(effectiveChangePct) || 0}%`}
             </p>
             <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${copy.badge}`}>
               {copy.label}
@@ -512,33 +530,36 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
         slices. The score&apos;s trend is the fresh share of volume; this is the fresh volume in
         dollars — the share can hold while the dollars fall.{" "}
         {lastBuyers} new buyer{lastBuyers === 1 ? "" : "s"} in the latest slice.
-        {m.thin && (
+        {m.thin ? (
           <>
             {" "}
             Thin read — only {m.freshBuyers} fresh buyer
             {m.freshBuyers === 1 ? "" : "s"} in this window, so one wallet can move the bars.
-            {m.topFreshBuyerSharePct !== null && m.topFreshBuyerSharePct >= 50
+            {singleWalletDominated && m.topFreshBuyerSharePct !== null
               ? ` One wallet accounts for ${formatSharePct(m.topFreshBuyerSharePct)} of the fresh volume shown in these bars.`
               : ""}
           </>
+        ) : (
+          m.headlineSource === "suppressed" &&
+          singleWalletDominated &&
+          m.topFreshBuyerSharePct !== null && (
+            <>
+              {" "}
+              One wallet accounts for {formatSharePct(m.topFreshBuyerSharePct)} of fresh buying,
+              leaving only {m.exTopFreshBuyers ?? 0} remaining fresh buyer
+              {(m.exTopFreshBuyers ?? 0) === 1 ? "" : "s"} — too thin without that wallet to call
+              a trend.
+            </>
+          )
         )}
       </p>
-      {!m.thin &&
+      {m.headlineSource === "exTop" &&
         m.topFreshBuyerSharePct !== null &&
-        m.topFreshBuyerSharePct >= 25 &&
-        m.exTopLabel !== null && (
-          <p className="mt-2 text-xs leading-relaxed text-slate-300">
-            Excluding top buyer ({formatSharePct(m.topFreshBuyerSharePct)} of fresh volume):{" "}
-            <span className={`font-semibold ${MOMENTUM_COPY[m.exTopLabel].color}`}>
-              {m.exTopChangePct === null
-                ? "From zero"
-                : `${(Math.round(m.exTopChangePct) || 0) >= 0 ? "+" : ""}${Math.round(m.exTopChangePct) || 0}%`}{" "}
-              ({MOMENTUM_COPY[m.exTopLabel].label})
-            </span>
-            {m.exTopFreshBuyers !== null && m.exTopFreshBuyers < 15
-              ? ` · ${m.exTopFreshBuyers} remaining fresh buyer${m.exTopFreshBuyers === 1 ? "" : "s"}`
-              : ""}
-            .
+        m.exTopFreshBuyers !== null && (
+          <p className="mt-2 text-xs leading-relaxed text-amber-300">
+            Headline excludes top buyer ({formatSharePct(m.topFreshBuyerSharePct)} of fresh volume
+            across the bars) · {m.exTopFreshBuyers} remaining fresh buyer
+            {m.exTopFreshBuyers === 1 ? "" : "s"}.
           </p>
         )}
       <div className="mt-4 flex h-28 items-end gap-2">
@@ -591,17 +612,12 @@ function SmartMoneyPanel({ data }: { data: ScoreResponse }) {
 
   const isNetSelling = data.score.metrics.netBuyVolumeUsd < 0;
   const isNetBuying = data.score.metrics.netBuyVolumeUsd > 0;
-  const freshVolDeclining =
-    data.score.momentum !== null &&
-    !data.score.momentum.thin &&
-    data.score.momentum.label === "declining";
-  const freshVolAccelerating =
-    data.score.momentum !== null &&
-    !data.score.momentum.thin &&
-    data.score.momentum.label === "accelerating";
+  const freshVolDeclining = data.score.momentum?.effectiveLabel === "declining";
+  const freshVolAccelerating = data.score.momentum?.effectiveLabel === "accelerating";
   const freshShareFading = data.score.trend.direction === "down";
   const isLowOrThin =
-    data.score.confidence === "low" || (data.score.momentum?.thin ?? false);
+    data.score.confidence === "low" ||
+    (data.score.momentum !== null && data.score.momentum.headlineSource === "suppressed");
 
   const trendRead =
     s.smartBuyers === 0
@@ -686,11 +702,11 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
   const muteNetFlowPill =
     score.confidence === "low" &&
     score.metrics.topFreshBuyerSharePct !== null &&
-    score.metrics.topFreshBuyerSharePct >= 35;
+    score.metrics.topFreshBuyerSharePct >= SINGLE_WALLET_SHARE_PCT;
   const tension = flowTension(
     score.band,
     score.trend.direction,
-    score.momentum?.label ?? null,
+    score.momentum?.effectiveLabel ?? null,
     inflowSharePct,
     flippingFast,
   );
@@ -768,8 +784,10 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
               <p className="mt-2 text-xs font-semibold leading-relaxed text-amber-400">
                 Capped at {FLOW_CAP_SCORE} — net outflow
                 {inflowSharePct !== null ? ` ${Math.abs(inflowSharePct).toFixed(1)}% of turnover` : ""}
-                {score.momentum !== null && score.momentum.changePct !== null && !score.momentum.thin
-                  ? ` and fresh volume declining ${Math.abs(score.momentum.changePct)}%`
+                {score.momentum !== null &&
+                score.momentum.effectiveChangePct !== null &&
+                score.momentum.effectiveLabel === "declining"
+                  ? ` and fresh volume declining ${Math.abs(score.momentum.effectiveChangePct)}%`
                   : ""}
                 .
               </p>
@@ -859,7 +877,7 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
               </p>
             )}
             {score.metrics.topFreshBuyerSharePct !== null &&
-              score.metrics.topFreshBuyerSharePct >= 35 &&
+              score.metrics.topFreshBuyerSharePct >= SINGLE_WALLET_SHARE_PCT &&
               (score.metrics.newMoneyPct >= 10 || Math.abs(score.trend.delta) >= 5) && (
                 <p className="mt-1 text-xs leading-relaxed">
                   <span className="font-semibold text-amber-400">Single-wallet driven: </span>
@@ -872,7 +890,7 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
               )}
             {change !== null &&
               change >= 50 &&
-              (score.momentum?.label === "declining" ||
+              (score.momentum?.effectiveLabel === "declining" ||
                 score.metrics.netBuyVolumeUsd < 0 ||
                 (score.people?.underwaterHoldersPct ?? 0) >= 50) && (
                 <p className="mt-1 text-xs leading-relaxed">

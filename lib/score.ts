@@ -194,6 +194,8 @@ export type MomentumLabel = "accelerating" | "steady" | "declining";
  * window is too thin to read a shape (under the score's 30-trade floor, a
  * zero-length window, or no fresh buying at all).
  */
+export type MomentumHeadlineSource = "raw" | "exTop" | "suppressed";
+
 export interface Momentum {
   /** Fresh buy volume (USD) in each of the 4 slices, oldest first. */
   bucketsUsd: number[];
@@ -208,12 +210,18 @@ export interface Momentum {
   thin: boolean;
   /** Largest single fresh buyer's share of fresh buy volume, in %. Null when there is no fresh volume. */
   topFreshBuyerSharePct: number | null;
-  /** Recomputed Theil-Sen % change excluding the single largest fresh buyer when that wallet accounts for >=25% of fresh buying. */
+  /** Recomputed Theil-Sen % change excluding the single largest fresh buyer when that wallet accounts for >= SINGLE_WALLET_SHARE_PCT of fresh buying. */
   exTopChangePct: number | null;
   /** Recomputed momentum label excluding the single largest fresh buyer. */
   exTopLabel: MomentumLabel | null;
   /** Remaining distinct fresh buyers after excluding the top fresh buyer. */
   exTopFreshBuyers: number | null;
+  /** Which momentum series drives the headline and downstream guardrails: raw, exTop (>=50% single wallet with >=15 remaining fresh buyers), or suppressed (too thin / single-wallet left <15). */
+  headlineSource: MomentumHeadlineSource;
+  /** Effective % change matching headlineSource (null when suppressed or "From zero"). */
+  effectiveChangePct: number | null;
+  /** Effective momentum label matching headlineSource (null when suppressed). */
+  effectiveLabel: MomentumLabel | null;
 }
 
 /**
@@ -255,9 +263,10 @@ export interface PeopleCheck {
 
 export const FLOW_CAP_SCORE = 49;
 export const THIN_CAP_SCORE = 65;
+export const SINGLE_WALLET_SHARE_PCT = 50;
+export const MIN_FRESH_BUYERS_FOR_STRONG = 15;
 const MAX_SCORE_RANGE_WIDTH = 25;
 const LOW_CONF_MAX_RANGE_WIDTH = 20;
-const MIN_FRESH_BUYERS_FOR_STRONG = 15;
 const MIN_TRADES_FOR_SCORE = 30;
 const MIN_TRADE_SIZE_USD = 100;
 
@@ -756,15 +765,12 @@ export function analyzeMomentum(
     }
   }
   const topFreshBuyerSharePct = totalFresh > 0 && topFreshWallet ? (topFreshVol / totalFresh) * 100 : null;
+  const singleWalletDominated =
+    topFreshBuyerSharePct !== null && topFreshBuyerSharePct >= SINGLE_WALLET_SHARE_PCT;
   let exTopChangePct: number | null = null;
   let exTopLabel: MomentumLabel | null = null;
   let exTopFreshBuyers: number | null = null;
-  if (
-    topFreshWallet &&
-    topFreshBuyerSharePct !== null &&
-    topFreshBuyerSharePct >= 25 &&
-    freshByWallet.size >= 2
-  ) {
+  if (topFreshWallet && singleWalletDominated && freshByWallet.size >= 2) {
     const exBuckets = [0, 0, 0, 0];
     const exWallets = new Set<string>();
     for (const ft of freshTrades) {
@@ -781,17 +787,45 @@ export function analyzeMomentum(
   }
 
   const totalFreshBuyers = allFreshBuyers.size;
+  const thin = totalFreshBuyers < MIN_FRESH_BUYERS_FOR_STRONG;
+  const canPromoteExTop =
+    !thin &&
+    singleWalletDominated &&
+    exTopLabel !== null &&
+    exTopFreshBuyers !== null &&
+    exTopFreshBuyers >= MIN_FRESH_BUYERS_FOR_STRONG;
+  const headlineSource: MomentumHeadlineSource = canPromoteExTop
+    ? "exTop"
+    : thin || singleWalletDominated
+      ? "suppressed"
+      : "raw";
+  const effectiveLabel: MomentumLabel | null =
+    headlineSource === "exTop"
+      ? exTopLabel
+      : headlineSource === "raw"
+        ? trend.label
+        : null;
+  const effectiveChangePct: number | null =
+    headlineSource === "exTop"
+      ? exTopChangePct
+      : headlineSource === "raw"
+        ? trend.changePct
+        : null;
+
   return {
     bucketsUsd,
     bucketsBuyers: bucketsWallets.map((s) => s.size),
     changePct: trend.changePct,
     label: trend.label,
     freshBuyers: totalFreshBuyers,
-    thin: totalFreshBuyers < 15,
+    thin,
     topFreshBuyerSharePct,
     exTopChangePct,
     exTopLabel,
     exTopFreshBuyers,
+    headlineSource,
+    effectiveChangePct,
+    effectiveLabel,
   };
 }
 
@@ -903,9 +937,10 @@ export function buildScore(input: {
   const historyDegraded =
     failedCheckVolumeUsd > 0 ||
     (stats.buyVolumeUsd > 0 && checkedBuyVolumeUsd / stats.buyVolumeUsd < 0.85);
+  const topFreshVol = freshBuyByWallet.size > 0 ? Math.max(...freshBuyByWallet.values()) : 0;
   const topFreshBuyerSharePct =
-    firstTimeBuyVolumeUsd > 0 && freshBuyByWallet.size > 0
-      ? (Math.max(...freshBuyByWallet.values()) / firstTimeBuyVolumeUsd) * 100
+    firstTimeBuyVolumeUsd > 0 && topFreshVol > 0
+      ? (topFreshVol / firstTimeBuyVolumeUsd) * 100
       : null;
   // Volume-weighted, with a wallet-count fallback when there is no buy volume.
   // The count fallback mirrors the volume rule (first-time, plus unknown
@@ -947,15 +982,15 @@ export function buildScore(input: {
 
   const hasEnoughTrades = stats.trades >= MIN_TRADES_FOR_SCORE;
   // Flow cap — a stated guardrail, not a calibrated weight. When money is
-  // leaving (net outflow) AND fresh buying is falling (non-thin declining
-  // momentum), cap the score at FLOW_CAP_SCORE (49) so strong 7-day holder
-  // growth cannot make an active distribution tape read almost healthy.
+  // leaving (net outflow) AND effective fresh buying is falling (not
+  // suppressed by thinness or single-wallet noise), cap the score at
+  // FLOW_CAP_SCORE (49) so strong 7-day holder growth cannot make an active
+  // distribution tape read almost healthy.
   const shouldCapFlow =
     hasEnoughTrades &&
     stats.netBuyVolumeUsd < 0 &&
     momentum !== null &&
-    !momentum.thin &&
-    momentum.label === "declining";
+    momentum.effectiveLabel === "declining";
   let flowCapped = false;
   let thinCapped = false;
   let thinCapReason: string | null = null;
@@ -980,12 +1015,28 @@ export function buildScore(input: {
   if (momentum !== null && momentum.thin) confidenceIdx = Math.max(0, confidenceIdx - 1);
 
   const singleWalletDriven =
-    topFreshBuyerSharePct !== null && topFreshBuyerSharePct >= 35;
+    topFreshBuyerSharePct !== null && topFreshBuyerSharePct >= SINGLE_WALLET_SHARE_PCT;
   const thinFreshSample =
     firstTimeBuyers < MIN_FRESH_BUYERS_FOR_STRONG ||
     (momentum !== null && momentum.thin);
   const blockStrong =
     confidenceIdx === 0 || singleWalletDriven || thinFreshSample;
+
+  let exTopScore: number | null = null;
+  if (singleWalletDriven && topFreshVol > 0) {
+    const remainingBuyVol = Math.max(0, stats.buyVolumeUsd - topFreshVol);
+    const remainingFreshVol = Math.max(0, firstTimeBuyVolumeUsd - topFreshVol);
+    const newMoneyPctExTop =
+      remainingBuyVol > 0
+        ? (remainingFreshVol / remainingBuyVol) * 100
+        : buyers.size > 1
+          ? (Math.max(0, firstTimeBuyers - 1) / (buyers.size - 1)) * 100
+          : 0;
+    let rawExTop =
+      0.45 * freshMoneyComponent(newMoneyPctExTop) + 0.3 * clean + 0.25 * growthScore;
+    if (input.top10Pct !== null) rawExTop -= Math.max(0, input.top10Pct - 60) * 0.3;
+    exTopScore = Math.round(clamp(rawExTop, 0, 100));
+  }
 
   const computeRange = (centerScore: number, upperCap: number): [number, number] => {
     const halfWidth =
@@ -1041,10 +1092,8 @@ export function buildScore(input: {
     } else if (!flowCapped && blockStrong && score > THIN_CAP_SCORE) {
       score = THIN_CAP_SCORE;
       thinCapped = true;
-      if (topFreshBuyerSharePct !== null && topFreshBuyerSharePct >= 50) {
-        thinCapReason = `one wallet is ${formatSharePct(topFreshBuyerSharePct)} of fresh buying across ${firstTimeBuyers} fresh buyer${firstTimeBuyers === 1 ? "" : "s"}`;
-      } else if (singleWalletDriven && thinFreshSample) {
-        thinCapReason = `one wallet is ${formatSharePct(topFreshBuyerSharePct!)} of fresh buying and only ${firstTimeBuyers} fresh buyer${firstTimeBuyers === 1 ? "" : "s"} bought`;
+      if (singleWalletDriven && thinFreshSample) {
+        thinCapReason = `one wallet is ${formatSharePct(topFreshBuyerSharePct!)} of fresh buying across ${firstTimeBuyers} fresh buyer${firstTimeBuyers === 1 ? "" : "s"}`;
       } else if (singleWalletDriven) {
         thinCapReason = `one wallet is ${formatSharePct(topFreshBuyerSharePct!)} of fresh buying`;
       } else if (thinFreshSample) {
@@ -1052,22 +1101,35 @@ export function buildScore(input: {
       } else {
         thinCapReason = "data confidence is low";
       }
-      scoreRange = computeRange(score, THIN_CAP_SCORE);
+      const [baseLo, hi] = computeRange(score, THIN_CAP_SCORE);
+      // Avoid a fake-narrow 3-point range caused by clamping hi at 65:
+      // pull lo down to the counterfactual ex-top score and enforce a minimum
+      // uncertainty spread below the cap.
+      const minSpread = singleWalletDriven ? 15 : 12;
+      const widenedLo = Math.max(
+        0,
+        Math.min(baseLo, exTopScore ?? baseLo, hi - minSpread),
+      );
+      scoreRange = [widenedLo, hi];
     } else if (!flowCapped && blockStrong) {
-      scoreRange = computeRange(score, THIN_CAP_SCORE);
+      const [baseLo, hi] = computeRange(score, THIN_CAP_SCORE);
+      const widenedLo = singleWalletDriven
+        ? Math.max(0, Math.min(baseLo, exTopScore ?? baseLo, hi - 15))
+        : baseLo;
+      scoreRange = [widenedLo, hi];
     } else {
       scoreRange = rawRange;
     }
   }
 
   // Prevent a "High confidence" badge when fresh share is low (<25%) and
-  // fresh volume momentum is actively declining or the flow cap fired.
+  // effective fresh volume momentum is actively declining, or when capped /
+  // single-wallet-dominated (so the ring displays the honest widened range).
   const lowFreshFading =
     newMoneyPct < 25 &&
     momentum !== null &&
-    !momentum.thin &&
-    momentum.label === "declining";
-  if ((flowCapped || lowFreshFading) && confidenceIdx === 2) {
+    momentum.effectiveLabel === "declining";
+  if ((flowCapped || lowFreshFading || thinCapped || singleWalletDriven) && confidenceIdx === 2) {
     confidenceIdx = 1;
   }
   const confidence = CONFIDENCE_ORDER[confidenceIdx];
@@ -1097,7 +1159,7 @@ export function buildScore(input: {
     ? "Too thin to score"
     : band === "recycled" && score !== null && score >= 40
       ? "Heavy round-trip"
-      : band === "mixed" && topFreshBuyerSharePct !== null && topFreshBuyerSharePct >= 50
+      : band === "mixed" && singleWalletDriven
         ? "Single-wallet driven"
         : thinCapped
           ? thinFreshSample || confidence === "low"
