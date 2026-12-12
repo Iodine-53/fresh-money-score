@@ -31,18 +31,28 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   **Recycled / wash activity %**, and **7-day holder growth %**, plus the trade window, wallet counts
   and top-10 concentration.
 - **People Check** — three reads on the holders, from the same trade window: how many are
-  **underwater** (and the break-even wall they need to sell without a loss), the **median hold**
+  **underwater** (and the break-even wall they need to sell without a loss, plus the median
+  loss of the underwater holders, so a 96% underwater read with a 5% median loss reads as
+  mild, not catastrophic), the **median hold**
   between buying and selling, and what the **first-hour (genesis) buyers** did — still holding or
   already out.
 - **Fresh Volume Momentum** — whether the fresh buying is accelerating or drying up: the window
   split into 4 equal slices, fresh buy volume per slice, and the % change of the Theil-Sen
   median trend across all four slices, with an Accelerating / Steady / Declining badge; the
-  card flags the read as thin when fewer than 10 fresh buyers bought in the whole window.
+  card flags the read as thin when fewer than 15 fresh buyers bought in the whole window.
   The momentum is fresh volume in dollars; the score's trend pill is the fresh share, so the
   two cannot be confused.
 - **Net inflow** — buy volume minus sell volume in the window, shown on the card with its share
   of turnover: under 2% of turnover it reads "basically neutral", because a few thousand dollars
   on hundreds of thousands of turnover is noise, not a signal.
+- **Flow cap** — when the money is leaving (net outflow) *and* the fresh buying is falling
+  (declining momentum), the score is capped at 60 — the top of "mixed" — so the headline cannot
+  read healthy while sellers are winning. This is a stated guardrail, not a calibrated weight: it
+  does not pretend to know how much momentum should matter, it just bounds the headline when the
+  flow is clearly against it. The card shows a red "Fading" badge next to the band badge, same
+  size, and the reason under the story ("Capped at 60 — net outflow 21% of turnover and fresh
+  volume declining 68%"). The tension line above covers the partial case, when only one signal is
+  fading.
 - **Score range on thin data** — when confidence is medium or low (under 100 trades, under 30
   buyers, or missing holder history) the ring shows a likely range (say 58–72) instead of one
   precise-looking number; the range narrows as the trade count grows, and stretches down to the
@@ -191,11 +201,14 @@ sold), and its first buy → first sell times.
    entry is above the current price, the share of their buy volume, and the **break-even wall**
    (their volume-weighted average entry — the price the token must reach for them to sell
    without a loss). Underwater holders are waiting to sell at breakeven, so a high share is
-   overhead supply sitting above the price. The card also states how much of the buying the
-   read describes — the holders' buy volume as a share of all buy volume. On a flipper-heavy
+   overhead supply sitting above the price. The % alone is binary, so the card also shows the
+   **median loss** of the underwater holders (as a % of their average entry price): 96%
+   underwater with a 5% median loss is a mild dip, with a 40% median loss it is a rout. The card
+   also states how much of the buying the read describes — the holders' buy volume as a share of all buy volume. On a flipper-heavy
    token that share can be a few percent, in which case the card says so ("a thin slice"):
    the underwater % is a cliff — entries cluster in a tight band, so a small price move
-   through the wall flips most holders from underwater to above water at once.
+   through the wall flips most holders from underwater to above water at once. When fewer than
+   30 holders can be priced, the card says the sample is small and the % is noisy.
 2. **Musical chairs** — the **median** minutes from a wallet's first buy to its first sell after
    it (median, not mean, so one diamond hand cannot hide a hundred flippers), and the share of
    buyers who sold after buying. Needs at least 3 wallets that sold to report a median.
@@ -238,7 +251,7 @@ Accelerating ("From zero" — no % can be computed from nothing). Using all four
 endpoint — a mid-window spike or a quiet first hour — cannot set the badge on its own. A single
 number still cannot capture a spike-then-fall shape, so the card shows the four slices as bars
 plus the count of new buyers in the latest slice: the bars are the real read, the % is only the
-overall direction. When fewer than 10 distinct fresh buyers bought in the whole window the card
+overall direction. When fewer than 15 distinct fresh buyers bought in the whole window the card
 says the read is thin, because one wallet can move the bars. The momentum is fresh **volume** in
 dollars; the score's trend pill is the fresh **share** (percentage points) — the two are named
 differently on the card so they cannot be confused: the share can hold while the dollars fall.

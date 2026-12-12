@@ -54,6 +54,8 @@ export interface ScoreResult {
   momentum: Momentum | null;
   /** Honest interval around the score (see buildScore). Null when the score is withheld. */
   scoreRange: [number, number] | null;
+  /** True when the score was capped by the flow guardrail (see buildScore): net outflow AND declining momentum. The card shows a "Fading" badge and the reason instead of letting a capped 60 read as a plain mixed score. */
+  flowCapped: boolean;
   smartMoney: SmartMoney | null;
   /** The window the caller asked for, in hours. Null for Live (no fixed window). The card uses it to show how much of the selected range the read actually covers. */
   requestedHours: number | null;
@@ -171,7 +173,7 @@ export interface Momentum {
   label: MomentumLabel;
   /** Distinct first-time wallets that bought anywhere in the window. */
   freshBuyers: number;
-  /** True when fewer than 10 distinct fresh buyers bought in the whole window — the % then rests on a handful of wallets, and the card says so. */
+  /** True when fewer than 15 distinct fresh buyers bought in the whole window — the % then rests on a handful of wallets, and the card says so. */
   thin: boolean;
 }
 
@@ -194,6 +196,8 @@ export interface PeopleCheck {
   holdersBuyVolumeSharePct: number | null;
   /** Volume-weighted average buy price of the underwater holders — the price the token must reach for them to break even. Null when nobody is underwater. */
   breakEvenWallUsd: number | null;
+  /** Median loss of the underwater holders, as a % of their average entry price. Null when nobody is underwater. The underwater % alone is binary — 96% underwater with a 5% median loss is mild, with a 40% median loss it is not — so the card shows the depth, not just the count. */
+  medianUnderwaterLossPct: number | null;
   /** Median minutes from a wallet's first buy to its first sell after it. Null when fewer than 3 wallets sold after buying. */
   medianHoldMinutes: number | null;
   /** % of buyers who sold at least once after buying in the window. */
@@ -511,6 +515,10 @@ export function analyzePeople(
   let underwaterBuyVolume = 0;
   let wallCostSum = 0;
   let wallVolumeSum = 0;
+  // The depth of the underwater read: each underwater holder's loss as a %
+  // of their average entry price. The % alone is binary, so the median loss
+  // is what tells a mild dip (5%) from a rout (40%).
+  const underwaterLosses: number[] = [];
   // The coverage denominator: all buy volume in the window, so the card can
   // say how much of the buying the underwater read actually describes.
   const totalBuyVolumeUsd = sorted.reduce(
@@ -529,6 +537,7 @@ export function analyzePeople(
         underwaterBuyVolume += agg.buyVolume;
         wallCostSum += avgBuy * agg.buyVolume;
         wallVolumeSum += agg.buyVolume;
+        underwaterLosses.push(((avgBuy - priceUsd) / avgBuy) * 100);
       }
     }
   }
@@ -536,6 +545,7 @@ export function analyzePeople(
   const underwaterVolumePct =
     holdersBuyVolume > 0 ? (underwaterBuyVolume / holdersBuyVolume) * 100 : null;
   const breakEvenWallUsd = wallVolumeSum > 0 ? wallCostSum / wallVolumeSum : null;
+  const medianUnderwaterLossPct = median(underwaterLosses);
 
   // Musical chairs: median buy→sell time, and how many buyers sold after buying.
   const holdMinutes: number[] = [];
@@ -590,6 +600,7 @@ export function analyzePeople(
     holdersBuyVolumeSharePct:
       totalBuyVolumeUsd > 0 ? (holdersBuyVolume / totalBuyVolumeUsd) * 100 : null,
     breakEvenWallUsd,
+    medianUnderwaterLossPct,
     medianHoldMinutes,
     sellersPct,
     genesisBuyers,
@@ -686,10 +697,10 @@ export function analyzeMomentum(
     changePct,
     label,
     freshBuyers: totalFreshBuyers,
-    // Thin when fewer than 10 distinct fresh buyers bought in the whole
+    // Thin when fewer than 15 distinct fresh buyers bought in the whole
     // window: the % then rests on a handful of wallets, and one wallet can
     // move the bars. The card says so instead of letting the % stand alone.
-    thin: totalFreshBuyers < 10,
+    thin: totalFreshBuyers < 15,
   };
 }
 
@@ -793,7 +804,28 @@ export function buildScore(input: {
     }
   }
 
+  // The momentum is computed here (not inline in the return) because the
+  // flow cap below needs its label.
+  const momentum = analyzeMomentum(trades, input.firstTime, sellers);
+
   const hasEnoughTrades = stats.trades >= MIN_TRADES_FOR_SCORE;
+  // Flow cap — a stated guardrail, not a calibrated weight. The score is a
+  // level (the mix right now), but when the money is leaving (net outflow)
+  // AND the fresh buying is falling (declining momentum), a headline in the
+  // 70s-80s reads as "healthy" while sellers are winning. So the score is
+  // capped at 60 — the top of "mixed" — in that case. It does not pretend to
+  // know how much momentum should matter; it just bounds the headline when
+  // the flow is clearly against it. The range is computed from the capped
+  // score, so it centers on the number the card shows, and the band follows
+  // the capped score too. The cap only counts as firing when it actually
+  // bites (score above 60): a token that already scores 45 with the same
+  // flow is not "capped at 60", it is just a 45.
+  const shouldCapFlow =
+    hasEnoughTrades &&
+    stats.netBuyVolumeUsd < 0 &&
+    momentum !== null &&
+    momentum.label === "declining";
+  let flowCapped = false;
   let score: number | null = null;
   let scoreRange: [number, number] | null = null;
   let fresh = freshMoneyComponent(newMoneyPct);
@@ -805,6 +837,10 @@ export function buildScore(input: {
     // Whale-heavy supply is easier to move and easier to fake: small penalty.
     if (input.top10Pct !== null) raw -= Math.max(0, input.top10Pct - 60) * 0.3;
     score = Math.round(clamp(raw, 0, 100));
+    if (shouldCapFlow && score > 60) {
+      score = 60;
+      flowCapped = true;
+    }
 
     // The score range: a single number overstates precision on thin data,
     // so the score carries an honest interval. The half-width shrinks with
@@ -821,7 +857,9 @@ export function buildScore(input: {
             ? 5 - ((stats.trades - 100) / 200) * 3
             : 2;
     let lo = clamp(score - halfWidth, 0, 100);
-    const hi = clamp(score + halfWidth, 0, 100);
+    // When the cap bit, the likely range tops out at the cap too: a ring
+    // showing 45-75 next to "Capped at 60" would contradict the headline.
+    const hi = clamp(score + halfWidth, 0, flowCapped ? 60 : 100);
     if (historyDegraded) {
       const newMoneyPctPess =
         stats.buyVolumeUsd > 0
@@ -905,8 +943,9 @@ export function buildScore(input: {
       holderGrowth: growth.pct === null ? null : growthScore,
     },
     people: analyzePeople(trades, input.holders, input.priceUsd),
-    momentum: analyzeMomentum(trades, input.firstTime, sellers),
+    momentum,
     scoreRange,
+    flowCapped,
     smartMoney: analyzeSmartMoney(trades, input.activity),
     requestedHours: input.requestedHours,
   };

@@ -23,7 +23,7 @@ import {
   formatWindow,
   shortAddress,
 } from "@/lib/format";
-import { BAND_STYLE, BandBadge, MetricBar, TrendPill } from "./ui";
+import { BAND_STYLE, BandBadge, FadingBadge, MetricBar, TrendPill } from "./ui";
 
 const CONFIDENCE_STYLE: Record<Confidence, { label: string; className: string }> = {
   high: { label: "High confidence", className: "border-lime-400/30 bg-lime-400/10 text-lime-300" },
@@ -356,6 +356,12 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
                 {p.breakEvenWallUsd !== null
                   ? `Break-even wall ${formatPrice(p.breakEvenWallUsd)} — the price this token must reach for them to sell without a loss.`
                   : "No break-even wall to show."}{" "}
+                {p.medianUnderwaterLossPct !== null && (
+                  <>
+                    The typical underwater holder is down{" "}
+                    {p.medianUnderwaterLossPct.toFixed(1)}%.{" "}
+                  </>
+                )}
                 Of {p.holdersCount} holder{p.holdersCount === 1 ? "" : "s"} we can price
                 {p.underwaterVolumePct !== null ? ` · ${formatSharePct(p.underwaterVolumePct)} of their buy volume` : ""}.
                 {p.holdersBuyVolumeSharePct !== null && (
@@ -368,7 +374,7 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
                       : "."}
                   </>
                 )}
-                {p.holdersCount < 20 && (
+                {p.holdersCount < 30 && (
                   <>
                     {" "}
                     Only {p.holdersCount} holder{p.holdersCount === 1 ? "" : "s"} priced in this
@@ -630,15 +636,27 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
 
             <div className="mt-2 flex flex-wrap items-center gap-2.5">
               <BandBadge band={score.band} label={band.label} />
+              {score.flowCapped && <FadingBadge label="Fading" />}
               <TrendPill direction={score.trend.direction} delta={score.trend.delta} />
               <ConfidenceBadge confidence={score.confidence} />
             </div>
 
             <p className="mt-4 text-[15px] leading-relaxed text-slate-200">{score.story}</p>
-            {tension !== null && (
+            {score.flowCapped ? (
               <p className="mt-2 text-xs font-semibold leading-relaxed text-amber-400">
-                {tension}
+                Capped at 60 — net outflow
+                {inflowSharePct !== null ? ` ${Math.abs(inflowSharePct).toFixed(1)}% of turnover` : ""}
+                {score.momentum !== null && score.momentum.changePct !== null
+                  ? ` and fresh volume declining ${Math.abs(score.momentum.changePct)}%`
+                  : ""}
+                .
               </p>
+            ) : (
+              tension !== null && (
+                <p className="mt-2 text-xs font-semibold leading-relaxed text-amber-400">
+                  {tension}
+                </p>
+              )
             )}
             <p className="mt-2 text-xs leading-relaxed text-muted">{score.trend.label}.</p>
             <p className="mt-1 text-xs leading-relaxed">

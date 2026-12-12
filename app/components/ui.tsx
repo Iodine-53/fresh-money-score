@@ -22,6 +22,16 @@ export function BandBadge({ band, label }: { band: Band; label: string }) {
   );
 }
 
+/** The flow warning, shown when the score was capped by the flow guardrail (net outflow + declining momentum). Same size as the band badge, so the warning is as prominent as the praise. */
+export function FadingBadge({ label }: { label: string }) {
+  return (
+    <span className="inline-flex items-center gap-2 rounded-full border border-dangerish/30 bg-dangerish/10 px-3 py-1 text-xs font-semibold text-dangerish">
+      <span className="h-1.5 w-1.5 rounded-full bg-dangerish" />
+      {label}
+    </span>
+  );
+}
+
 export function TrendPill({ direction, delta }: { direction: Direction; delta: number }) {
   const up = direction === "up";
   const down = direction === "down";
