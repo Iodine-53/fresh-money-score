@@ -58,6 +58,8 @@ export interface ContextFlow {
 export interface ScoreResult {
   score: number | null;
   band: Band;
+  /** Human label for the band — defaults to BAND_COPY[band].label, or "Heavy round-trip" when round-trip volume dominates a mid-range score. */
+  bandLabel: string;
   trend: { direction: Direction; delta: number; label: string };
   metrics: Metrics;
   story: string;
@@ -99,6 +101,8 @@ export interface SmartMoney {
   smartNetUsd: number;
   /** True when the activity check failed for at least one wallet, so the read is partial. */
   activityDegraded: boolean;
+  /** Top buyers that met the breadth threshold but both bought and sold inside the window (excluded from accumulation). */
+  experiencedFlippers: number;
   label: SmartMoneyLabel;
 }
 
@@ -113,8 +117,8 @@ export function slippagePctForSell(liquidityUsd: number | null, sizeUsd = 1000):
   return (sizeUsd / (liquidityUsd + sizeUsd)) * 100;
 }
 
-/** Distinct tokens a wallet must have traded in the 29 days before the window to count as experienced. A bot hammering one token clears "any trade" but not this. */
-export const SMART_MONEY_MIN_TOKENS = 3;
+/** Distinct tokens a wallet must have traded in the 29 days before the window to count as experienced. Raised to 8 to filter routine Solana bots/aggregators. */
+export const SMART_MONEY_MIN_TOKENS = 8;
 
 export function analyzeSmartMoney(
   trades: TradeRow[],
@@ -136,6 +140,7 @@ export function analyzeSmartMoney(
   let smartBuyers = 0;
   let smartBuyVolumeUsd = 0;
   let smartNetUsd = 0;
+  let experiencedFlippers = 0;
   let activityDegraded = false;
   let checked = 0;
   for (const [wallet, distinctTokens] of activity) {
@@ -145,9 +150,15 @@ export function analyzeSmartMoney(
     }
     checked += 1;
     if (distinctTokens < SMART_MONEY_MIN_TOKENS) continue;
-    smartBuyers += 1;
     const buy = buyVolumeByWallet.get(wallet) ?? 0;
     const sell = sellVolumeByWallet.get(wallet) ?? 0;
+    // Exclude round-trip flippers (bought and sold inside the window) from
+    // counting as accumulating smart money.
+    if (buy > 0 && sell > 0) {
+      experiencedFlippers += 1;
+      continue;
+    }
+    smartBuyers += 1;
     smartBuyVolumeUsd += buy;
     smartNetUsd += buy - sell;
   }
@@ -164,6 +175,7 @@ export function analyzeSmartMoney(
     smartBuySharePct,
     smartNetUsd,
     activityDegraded,
+    experiencedFlippers,
     label,
   };
 }
@@ -190,6 +202,14 @@ export interface Momentum {
   freshBuyers: number;
   /** True when fewer than 15 distinct fresh buyers bought in the whole window — the % then rests on a handful of wallets, and the card says so. */
   thin: boolean;
+  /** Largest single fresh buyer's share of fresh buy volume, in %. Null when there is no fresh volume. */
+  topFreshBuyerSharePct: number | null;
+  /** Recomputed Theil-Sen % change excluding the single largest fresh buyer when that wallet accounts for >=25% of fresh buying. */
+  exTopChangePct: number | null;
+  /** Recomputed momentum label excluding the single largest fresh buyer. */
+  exTopLabel: MomentumLabel | null;
+  /** Remaining distinct fresh buyers after excluding the top fresh buyer. */
+  exTopFreshBuyers: number | null;
 }
 
 /**
@@ -225,8 +245,11 @@ export interface PeopleCheck {
   genesisBuyVolumeUsd: number;
   /** True when holder history confirms the window starts near the token's launch, so "first hour" means the launch hour rather than just the first hour we can see. */
   genesisIsLaunchHour: boolean;
+  /** Span in minutes used for the early-window buyer read (60 on multi-hour windows, shorter on sub-hour windows). */
+  genesisWindowMinutes: number;
 }
 
+export const FLOW_CAP_SCORE = 49;
 const MIN_TRADES_FOR_SCORE = 30;
 const MIN_TRADE_SIZE_USD = 100;
 
@@ -353,11 +376,18 @@ function growthComponent(holderGrowthPct: number | null): number {
   return clamp((holderGrowthPct + 4) / 12, 0, 1) * 100;
 }
 
-export function bandFor(score: number | null): Band {
+export function bandFor(
+  score: number | null,
+  recycledPct = 0,
+  newMoneyPct = 100,
+): Band {
   if (score === null) return "unknown";
+  if (score < 40) return "recycled";
+  // Nearly half the volume being round-trip (or >=40% round-trip with weak
+  // fresh demand) is a recycled tape even if 7d holder growth lifts the score.
+  if (recycledPct >= 45 || (recycledPct >= 40 && newMoneyPct < 25)) return "recycled";
   if (score >= 70) return "strong";
-  if (score >= 40) return "mixed";
-  return "recycled";
+  return "mixed";
 }
 
 export const BAND_COPY: Record<Band, { label: string; short: string }> = {
@@ -373,20 +403,26 @@ export const BAND_COPY: Record<Band, { label: string; short: string }> = {
 };
 
 /**
- * The level-vs-direction tension line. The band is a level (the mix right
- * now); the trend and the momentum are direction (where the fresh buying is
- * heading). When they point opposite ways the headline alone misleads, so
- * the card names the tension in one line. Only the two clear disagreements
- * get a line: a strong mix with fading flow, and a recycled mix with rising
- * flow. A mixed band already says the read is mixed, so it gets no line.
+ * The level-vs-direction tension line. Explains the headline when the band,
+ * net inflow, and fresh-wallet momentum point in different directions.
  */
 export function flowTension(
   band: Band,
   trendDirection: Direction,
   momentumLabel: MomentumLabel | null,
+  inflowSharePct: number | null = null,
+  flippingFast = false,
 ): string | null {
   const fading = trendDirection === "down" || momentumLabel === "declining";
   const rising = trendDirection === "up" || momentumLabel === "accelerating";
+  if (inflowSharePct !== null && inflowSharePct > 2 && momentumLabel === "declining") {
+    return flippingFast
+      ? "Money is still net entering, but new wallets are drying up and holders are flipping fast."
+      : "Money is still net entering, but new wallets are drying up.";
+  }
+  if (inflowSharePct !== null && inflowSharePct < -2 && momentumLabel === "accelerating") {
+    return "Sellers still outweigh buyers overall, but new wallets are starting to step in.";
+  }
   if (band === "strong" && fading && !rising)
     return "The mix is still strong, but the flow is fading.";
   if (band === "recycled" && rising && !fading)
@@ -577,8 +613,14 @@ export function analyzePeople(
   const medianHoldMinutes = holdMinutes.length >= 3 ? median(holdMinutes) : null;
   const sellersPct = buyers > 0 ? (sellers / buyers) * 100 : null;
 
-  // Genesis: wallets whose first buy landed in the first hour of the window.
-  const genesisEnd = windowStart + 3_600_000;
+  // Genesis: wallets whose first buy landed in the early part of the window.
+  // On multi-hour windows (>1.25h) this is the first hour (60 min); on short
+  // windows (30m, 1h) it takes the first quarter (5–30 min) so it doesn't
+  // label the entire window as "first-hour buyers".
+  const windowHours = (sorted[sorted.length - 1].ts - windowStart) / 3_600_000;
+  const genesisWindowMinutes =
+    windowHours > 1.25 ? 60 : Math.max(5, Math.min(30, Math.round((windowHours * 60) / 4)));
+  const genesisEnd = windowStart + genesisWindowMinutes * 60_000;
   let genesisBuyers = 0;
   let genesisStillHolding = 0;
   let genesisBuyVolumeUsd = 0;
@@ -602,6 +644,7 @@ export function analyzePeople(
     .map((p) => p.ts);
   const minHolderTs = holderStarts.length > 0 ? Math.min(...holderStarts) : null;
   const genesisIsLaunchHour =
+    genesisWindowMinutes === 60 &&
     minHolderTs !== null &&
     windowStart >= minHolderTs &&
     windowStart - minHolderTs <= 24 * 3_600_000 &&
@@ -622,54 +665,15 @@ export function analyzePeople(
     genesisStillHoldingPct,
     genesisBuyVolumeUsd,
     genesisIsLaunchHour,
+    genesisWindowMinutes,
   };
 }
 
-export function analyzeMomentum(
-  trades: TradeRow[],
-  firstTime: Map<string, boolean | null>,
-  sellers: Set<string>,
-): Momentum | null {
-  // Sort defensively: the bucket math needs ascending timestamps, and this
-  // function is exported, so it cannot rely on the caller having sorted.
-  const sorted = [...trades].sort((a, b) => a.ts - b.ts);
-  if (sorted.length < MIN_TRADES_FOR_SCORE) return null;
-  const start = sorted[0].ts;
-  const end = sorted[sorted.length - 1].ts;
-  const span = (end - start) / 4;
-  if (!(span > 0)) return null;
-  const bucketsUsd = [0, 0, 0, 0];
-  const bucketsWallets: Set<string>[] = [new Set(), new Set(), new Set(), new Set()];
-  const allFreshBuyers = new Set<string>();
-  for (const t of sorted) {
-    const i = Math.min(3, Math.floor((t.ts - start) / span));
-    if (t.kind !== "buy" || !t.wallet) continue;
-    const status = firstTime.get(t.wallet) ?? null;
-    // Same fresh definition as the score: confirmed first-time, plus the
-    // in-window fallback for wallets whose history check failed. The buyer
-    // count only counts confirmed first-time wallets, so it never overstates.
-    if (status === true || (status === null && !sellers.has(t.wallet))) {
-      bucketsUsd[i] += t.volumeUsd;
-      if (status === true) {
-        bucketsWallets[i].add(t.wallet);
-        allFreshBuyers.add(t.wallet);
-      }
-    }
-  }
-  const totalFresh = bucketsUsd.reduce((a, b) => a + b, 0);
-  if (totalFresh <= 0) return null;
-  // Theil-Sen trend across all four slices (the median of the pairwise
-  // slopes), not first vs last and not least squares: a single big
-  // first-time buy in one slice must not set the badge on its own, and a
-  // least-squares line on 4 points is swung by exactly that outlier — one
-  // $7.5K first slice against $640/$724 slices reads -88% by least squares
-  // and about -66% by the median slope. The headline is the fitted line's
-  // change from the first slice to the last, as a % of the fitted first
-  // value. When the fitted line starts at or below 10% of the mean and ends
-  // above it, that is accelerating "From zero" (no % can be computed from
-  // nothing — the % would be four figures). A single number still cannot
-  // capture a spike-then-fall shape — the bars are the real read, the % is
-  // only the overall direction.
+function theilSenTrend(
+  bucketsUsd: number[],
+): { changePct: number | null; label: MomentumLabel } | null {
+  const total = bucketsUsd.reduce((a, b) => a + b, 0);
+  if (total <= 0) return null;
   const slopes: number[] = [];
   for (let i = 0; i < 4; i++) {
     for (let j = i + 1; j < 4; j++) {
@@ -682,15 +686,7 @@ export function analyzeMomentum(
   if (intercept === null) return null;
   const fittedFirst = intercept;
   const fittedLast = intercept + 3 * slope;
-  // ±20% is the heuristic band: inside it the flow is steady, outside it the
-  // direction is clear. A fitted first value at or below 10% of the mean is
-  // "from zero" in practice — the line starts at a rounding artifact, not a
-  // real base — so it reads as accelerating with no % rather than a
-  // five-figure percentage.
-  const yMean = totalFresh / 4;
-  // A fitted line can extrapolate below zero on a steep drop, which would
-  // read as a volume fall of more than 100% — impossible for a volume, so
-  // the % is clamped at -100.
+  const yMean = total / 4;
   const changePct =
     fittedFirst > yMean * 0.1
       ? Math.max(-100, Math.round(((fittedLast - fittedFirst) / fittedFirst) * 100) || 0)
@@ -705,17 +701,88 @@ export function analyzeMomentum(
         : changePct <= -20
           ? "declining"
           : "steady";
+  return { changePct, label };
+}
+
+export function analyzeMomentum(
+  trades: TradeRow[],
+  firstTime: Map<string, boolean | null>,
+  sellers: Set<string>,
+): Momentum | null {
+  const sorted = [...trades].sort((a, b) => a.ts - b.ts);
+  if (sorted.length < MIN_TRADES_FOR_SCORE) return null;
+  const start = sorted[0].ts;
+  const end = sorted[sorted.length - 1].ts;
+  const span = (end - start) / 4;
+  if (!(span > 0)) return null;
+  const bucketsUsd = [0, 0, 0, 0];
+  const bucketsWallets: Set<string>[] = [new Set(), new Set(), new Set(), new Set()];
+  const allFreshBuyers = new Set<string>();
+  const freshByWallet = new Map<string, number>();
+  const freshTrades: { slice: number; wallet: string; volumeUsd: number }[] = [];
+  for (const t of sorted) {
+    const i = Math.min(3, Math.floor((t.ts - start) / span));
+    if (t.kind !== "buy" || !t.wallet) continue;
+    const status = firstTime.get(t.wallet) ?? null;
+    if (status === true || (status === null && !sellers.has(t.wallet))) {
+      bucketsUsd[i] += t.volumeUsd;
+      freshByWallet.set(t.wallet, (freshByWallet.get(t.wallet) ?? 0) + t.volumeUsd);
+      freshTrades.push({ slice: i, wallet: t.wallet, volumeUsd: t.volumeUsd });
+      if (status === true) {
+        bucketsWallets[i].add(t.wallet);
+        allFreshBuyers.add(t.wallet);
+      }
+    }
+  }
+  const totalFresh = bucketsUsd.reduce((a, b) => a + b, 0);
+  const trend = theilSenTrend(bucketsUsd);
+  if (!trend) return null;
+
+  let topFreshWallet: string | null = null;
+  let topFreshVol = 0;
+  for (const [wallet, vol] of freshByWallet) {
+    if (vol > topFreshVol) {
+      topFreshVol = vol;
+      topFreshWallet = wallet;
+    }
+  }
+  const topFreshBuyerSharePct = totalFresh > 0 && topFreshWallet ? (topFreshVol / totalFresh) * 100 : null;
+  let exTopChangePct: number | null = null;
+  let exTopLabel: MomentumLabel | null = null;
+  let exTopFreshBuyers: number | null = null;
+  if (
+    topFreshWallet &&
+    topFreshBuyerSharePct !== null &&
+    topFreshBuyerSharePct >= 25 &&
+    freshByWallet.size >= 2
+  ) {
+    const exBuckets = [0, 0, 0, 0];
+    const exWallets = new Set<string>();
+    for (const ft of freshTrades) {
+      if (ft.wallet === topFreshWallet) continue;
+      exBuckets[ft.slice] += ft.volumeUsd;
+      if (firstTime.get(ft.wallet) === true) exWallets.add(ft.wallet);
+    }
+    const exTrend = theilSenTrend(exBuckets);
+    if (exTrend) {
+      exTopChangePct = exTrend.changePct;
+      exTopLabel = exTrend.label;
+      exTopFreshBuyers = exWallets.size;
+    }
+  }
+
   const totalFreshBuyers = allFreshBuyers.size;
   return {
     bucketsUsd,
     bucketsBuyers: bucketsWallets.map((s) => s.size),
-    changePct,
-    label,
+    changePct: trend.changePct,
+    label: trend.label,
     freshBuyers: totalFreshBuyers,
-    // Thin when fewer than 15 distinct fresh buyers bought in the whole
-    // window: the % then rests on a handful of wallets, and one wallet can
-    // move the bars. The card says so instead of letting the % stand alone.
     thin: totalFreshBuyers < 15,
+    topFreshBuyerSharePct,
+    exTopChangePct,
+    exTopLabel,
+    exTopFreshBuyers,
   };
 }
 
@@ -799,7 +866,8 @@ export function buildScore(input: {
   let firstTimeBuyers = 0;
   let firstTimeBuyVolumeUsd = 0;
   let firstTimeConfirmedVolumeUsd = 0;
-  let historyDegraded = false;
+  let checkedBuyVolumeUsd = 0;
+  let failedCheckVolumeUsd = 0;
   // Per-wallet fresh buy volume, for the concentration read: how much of the
   // fresh buying is a single wallet. Same fresh condition as the volume
   // total, so the share reconciles with firstTimeBuyVolumeUsd. The numbers
@@ -811,14 +879,21 @@ export function buildScore(input: {
     // A trade with no signing wallet cannot be attributed: it is neither
     // fresh money nor a failed check, so it stays out of both.
     if (t.kind !== "buy" || !t.wallet) continue;
+    const wasChecked = input.firstTime.has(t.wallet);
     const status = input.firstTime.get(t.wallet) ?? null;
-    if (status === null) historyDegraded = true;
+    if (wasChecked && status === null) failedCheckVolumeUsd += t.volumeUsd;
+    if (status !== null) checkedBuyVolumeUsd += t.volumeUsd;
     if (status === true) firstTimeConfirmedVolumeUsd += t.volumeUsd;
     if (status === true || (status === null && !sellers.has(t.wallet))) {
       firstTimeBuyVolumeUsd += t.volumeUsd;
       freshBuyByWallet.set(t.wallet, (freshBuyByWallet.get(t.wallet) ?? 0) + t.volumeUsd);
     }
   }
+  // Only treat history as degraded when an API check actually failed or when
+  // the top-120 volume-capped buyers covered less than 85% of buy volume.
+  const historyDegraded =
+    failedCheckVolumeUsd > 0 ||
+    (stats.buyVolumeUsd > 0 && checkedBuyVolumeUsd / stats.buyVolumeUsd < 0.85);
   const topFreshBuyerSharePct =
     firstTimeBuyVolumeUsd > 0 && freshBuyByWallet.size > 0
       ? (Math.max(...freshBuyByWallet.values()) / firstTimeBuyVolumeUsd) * 100
@@ -862,21 +937,15 @@ export function buildScore(input: {
   const momentum = analyzeMomentum(trades, input.firstTime, sellers);
 
   const hasEnoughTrades = stats.trades >= MIN_TRADES_FOR_SCORE;
-  // Flow cap — a stated guardrail, not a calibrated weight. The score is a
-  // level (the mix right now), but when the money is leaving (net outflow)
-  // AND the fresh buying is falling (declining momentum), a headline in the
-  // 70s-80s reads as "healthy" while sellers are winning. So the score is
-  // capped at 60 — the top of "mixed" — in that case. It does not pretend to
-  // know how much momentum should matter; it just bounds the headline when
-  // the flow is clearly against it. The range is computed from the capped
-  // score, so it centers on the number the card shows, and the band follows
-  // the capped score too. The cap only counts as firing when it actually
-  // bites (score above 60): a token that already scores 45 with the same
-  // flow is not "capped at 60", it is just a 45.
+  // Flow cap — a stated guardrail, not a calibrated weight. When money is
+  // leaving (net outflow) AND fresh buying is falling (non-thin declining
+  // momentum), cap the score at FLOW_CAP_SCORE (49) so strong 7-day holder
+  // growth cannot make an active distribution tape read almost healthy.
   const shouldCapFlow =
     hasEnoughTrades &&
     stats.netBuyVolumeUsd < 0 &&
     momentum !== null &&
+    !momentum.thin &&
     momentum.label === "declining";
   let flowCapped = false;
   let score: number | null = null;
@@ -890,21 +959,11 @@ export function buildScore(input: {
     // Whale-heavy supply is easier to move and easier to fake: small penalty.
     if (input.top10Pct !== null) raw -= Math.max(0, input.top10Pct - 60) * 0.3;
     score = Math.round(clamp(raw, 0, 100));
-    if (shouldCapFlow && score > 60) {
-      score = 60;
+    if (shouldCapFlow && score > FLOW_CAP_SCORE) {
+      score = FLOW_CAP_SCORE;
       flowCapped = true;
     }
 
-    // The score range: a single number overstates precision on thin data,
-    // so the score carries an honest interval. The half-width shrinks with
-    // sample size (15 at 30 trades, 5 at 100, 2 at 300+). When the 29-day
-    // history check failed for some wallets, the low end also extends to the
-    // pessimistic score — the same formula with unknown wallets counted as
-    // NOT fresh — because that is the real uncertainty the fallback hides.
-    // And when the fresh data is thin (fewer than 15 distinct first-time
-    // buyers), the fresh leg — 45% of the score — rests on few wallets, so
-    // the score itself is less certain and the range widens by 5 points.
-    // A stated choice, like the cap at 60, not a derived number.
     const halfWidth =
       stats.trades <= 30
         ? 15
@@ -915,9 +974,7 @@ export function buildScore(input: {
             : 2;
     const wideHalf = halfWidth + (momentum !== null && momentum.thin ? 5 : 0);
     let lo = clamp(score - wideHalf, 0, 100);
-    // When the cap bit, the likely range tops out at the cap too: a ring
-    // showing 45-75 next to "Capped at 60" would contradict the headline.
-    const hi = clamp(score + wideHalf, 0, flowCapped ? 60 : 100);
+    const hi = clamp(score + wideHalf, 0, flowCapped ? FLOW_CAP_SCORE : 100);
     if (historyDegraded) {
       const newMoneyPctPess =
         stats.buyVolumeUsd > 0
@@ -932,14 +989,6 @@ export function buildScore(input: {
     scoreRange = [Math.round(lo), Math.round(hi)];
   }
 
-  // Confidence is driven by sample size AND breadth: a window of 300 trades
-  // from 5 wallets is less trustworthy than the same trades from 50 wallets.
-  // Holder history is the third leg — without it the growth leg is a guess.
-  // Then four honesty drops, one level each: an incomplete 29-day history
-  // check (part of the new-money read is a fallback guess), a window that
-  // covers less than half of what was asked for (a busy token's "24h" can be
-  // its last 1.35h), a sub-hour span, and thin fresh data. The badge must
-  // never say High while the fine print says the data is partial.
   const baseConfidence: Confidence =
     stats.trades >= 100 && stats.uniqueBuyers >= 30 && growth.pct !== null
       ? "high"
@@ -951,17 +1000,18 @@ export function buildScore(input: {
   if (historyDegraded) confidenceIdx = Math.max(0, confidenceIdx - 1);
   if (windowCoverage !== null && windowCoverage < 0.5)
     confidenceIdx = Math.max(0, confidenceIdx - 1);
-  // A sub-hour window is one market regime: the score reads the moment, not
-  // the token. Live (300 trades) and the 30m range almost always span under
-  // an hour on a hot token, so they top out at medium; a quiet token whose
-  // Live window spans hours is unaffected.
   if (windowHours < 1) confidenceIdx = Math.max(0, confidenceIdx - 1);
-  // Thin fresh data: the fresh leg is 45% of the score, and when fewer than
-  // 15 distinct first-time buyers bought, that leg rests on few wallets — the
-  // same flag that widens the range and hides the momentum headline. The
-  // badge must not say Medium while the momentum panel says one wallet can
-  // move the bars.
   if (momentum !== null && momentum.thin) confidenceIdx = Math.max(0, confidenceIdx - 1);
+  // Prevent a "High confidence" badge when fresh share is low (<25%) and
+  // fresh volume momentum is actively declining or the flow cap fired.
+  const lowFreshFading =
+    newMoneyPct < 25 &&
+    momentum !== null &&
+    !momentum.thin &&
+    momentum.label === "declining";
+  if ((flowCapped || lowFreshFading) && confidenceIdx === 2) {
+    confidenceIdx = 1;
+  }
   const confidence = CONFIDENCE_ORDER[confidenceIdx];
 
   let story: string;
@@ -980,9 +1030,16 @@ export function buildScore(input: {
     }
   }
 
+  const band = bandFor(score, stats.recycledPct, newMoneyPct);
+  const bandLabel =
+    band === "recycled" && score !== null && score >= 40
+      ? "Heavy round-trip"
+      : BAND_COPY[band].label;
+
   return {
     score,
-    band: bandFor(score),
+    band,
+    bandLabel,
     trend: { direction, delta, label: trendCopy(delta, direction, newMoneyPct) },
     metrics: {
       ...stats,

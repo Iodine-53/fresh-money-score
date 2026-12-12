@@ -199,7 +199,7 @@ export function BagPanel({ onOpenToken }: { onOpenToken: (address: string) => vo
               {topScore && band && (
                 <>
                   <div className="mt-3">
-                    <BandBadge band={topScore.score.band} label={band.label} />
+                    <BandBadge band={topScore.score.band} label={topScore.score.bandLabel ?? band.label} />
                   </div>
 
                   <dl className="mt-3 grid grid-cols-3 gap-2 border-t border-white/8 pt-3 text-center">

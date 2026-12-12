@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { ScoreResponse } from "./api-types";
 import type { Band, Confidence, MomentumLabel } from "@/lib/score";
-import { BAND_COPY, flowTension, slippagePctForSell } from "@/lib/score";
+import { BAND_COPY, FLOW_CAP_SCORE, SMART_MONEY_MIN_TOKENS, flowTension, slippagePctForSell } from "@/lib/score";
 import {
   formatPct,
   formatPrice,
@@ -279,6 +279,7 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
             {data.score.momentum !== null && data.score.momentum.thin
               ? `, thin fresh data (${data.score.momentum.freshBuyers} fresh buyer${data.score.momentum.freshBuyers === 1 ? "" : "s"})`
               : ""}
+            {data.score.flowCapped ? `, flow capped at ${FLOW_CAP_SCORE}` : ""}
             .
             On thin data (medium or low confidence) the ring shows a likely range instead of one number — the
             range widens as the trade count falls, widens further when fewer than 15 fresh buyers
@@ -410,21 +411,33 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
         </div>
 
         <div>
-          <p className="text-sm font-semibold uppercase tracking-wide text-slate-300">Genesis buyers</p>
+          <p className="text-sm font-semibold uppercase tracking-wide text-slate-300">
+            {p.genesisWindowMinutes === 60 ? "Genesis buyers" : "Early-window buyers"}
+          </p>
           {p.genesisBuyers === 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-slate-300">
-              No buyers in the first hour we can see.
+              {p.genesisWindowMinutes === 60
+                ? "No buyers in the first hour we can see."
+                : `No buyers in the first ${p.genesisWindowMinutes} min we can see.`}
             </p>
           ) : (
             <>
               <p className={`mt-2 text-2xl font-bold leading-tight ${genesisColor}`}>
-                {p.genesisBuyers} first-hour buyer{p.genesisBuyers === 1 ? "" : "s"}
+                {p.genesisBuyers}{" "}
+                {p.genesisWindowMinutes === 60
+                  ? "first-hour"
+                  : `first-${p.genesisWindowMinutes}m`}{" "}
+                buyer{p.genesisBuyers === 1 ? "" : "s"}
               </p>
               <p className="mt-1 text-sm leading-relaxed text-muted">
                 {p.genesisStillHoldingPct !== null
-                  ? `${formatSharePct(p.genesisStillHoldingPct)} still holding · ${formatUsdCompact(p.genesisBuyVolumeUsd)} bought in that hour. `
+                  ? `${formatSharePct(p.genesisStillHoldingPct)} still holding · ${formatUsdCompact(p.genesisBuyVolumeUsd)} bought in that ${p.genesisWindowMinutes === 60 ? "hour" : "span"}. `
                   : ""}
-                {p.genesisIsLaunchHour ? "Launch hour." : "First hour in view."}
+                {p.genesisWindowMinutes === 60
+                  ? p.genesisIsLaunchHour
+                    ? "Launch hour."
+                    : "First hour in view."
+                  : `First ${p.genesisWindowMinutes} min in view.`}
               </p>
             </>
           )}
@@ -504,6 +517,24 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
           </>
         )}
       </p>
+      {!m.thin &&
+        m.topFreshBuyerSharePct !== null &&
+        m.topFreshBuyerSharePct >= 25 &&
+        m.exTopLabel !== null && (
+          <p className="mt-2 text-xs leading-relaxed text-slate-300">
+            Excluding top buyer ({formatSharePct(m.topFreshBuyerSharePct)} of fresh volume):{" "}
+            <span className={`font-semibold ${MOMENTUM_COPY[m.exTopLabel].color}`}>
+              {m.exTopChangePct === null
+                ? "From zero"
+                : `${(Math.round(m.exTopChangePct) || 0) >= 0 ? "+" : ""}${Math.round(m.exTopChangePct) || 0}%`}{" "}
+              ({MOMENTUM_COPY[m.exTopLabel].label})
+            </span>
+            {m.exTopFreshBuyers !== null && m.exTopFreshBuyers < 15
+              ? ` · ${m.exTopFreshBuyers} remaining fresh buyer${m.exTopFreshBuyers === 1 ? "" : "s"}`
+              : ""}
+            .
+          </p>
+        )}
       <div className="mt-4 flex h-28 items-end gap-2">
         {m.bucketsUsd.map((v, i) => (
           <div key={i} className="flex flex-1 flex-col items-center gap-1.5">
@@ -562,20 +593,30 @@ function SmartMoneyPanel({ data }: { data: ScoreResponse }) {
         {s.smartBuyers} of {s.checkedBuyers} top buyers are experienced
       </p>
       <p className="mt-1 text-sm leading-relaxed text-muted">
-        They put in {formatUsdCompact(s.smartBuyVolumeUsd)}
-        {s.smartBuySharePct !== null
-          ? ` (${formatSharePct(s.smartBuySharePct)} of all buying)`
-          : ""}{" "}
-        and are {netText} — {verb}.
+        {s.smartBuyers > 0 ? (
+          <>
+            They put in {formatUsdCompact(s.smartBuyVolumeUsd)}
+            {s.smartBuySharePct !== null
+              ? ` (${formatSharePct(s.smartBuySharePct)} of all buying)`
+              : ""}{" "}
+            and are {netText} — {verb}.
+          </>
+        ) : (
+          "No checked experienced wallets held without round-tripping in this window."
+        )}
+        {s.experiencedFlippers > 0
+          ? ` ${s.experiencedFlippers} experienced wallet${s.experiencedFlippers === 1 ? "" : "s"} round-tripped in this window (excluded from accumulation).`
+          : ""}
         {s.activityDegraded ? " History check was incomplete for some wallets." : ""}
       </p>
-      {split !== null && (
+      {split !== null && s.smartBuyers > 0 && (
         <p className="mt-1 text-sm leading-relaxed text-muted">{split}</p>
       )}
       <p className="mt-3 text-sm leading-relaxed text-muted">
-        “Experienced” means the wallet traded at least 3 different tokens in the 29 days before
-        this window (from its most recent 100 trades). Only up to the top 20 buyers by volume are
-        checked — each check is an API call, so the long tail stays unchecked.
+        “Experienced” means the wallet traded at least {SMART_MONEY_MIN_TOKENS} different tokens in
+        the 29 days before this window (from its most recent 100 trades) and did not round-trip
+        inside this window. Only up to the top 20 buyers by volume are checked — each check is an
+        API call, so the long tail stays unchecked.
       </p>
     </div>
   );
@@ -584,12 +625,23 @@ function SmartMoneyPanel({ data }: { data: ScoreResponse }) {
 export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: string }) {
   const { token, score } = data;
   const band = BAND_COPY[score.band];
-  const tension = flowTension(score.band, score.trend.direction, score.momentum?.label ?? null);
   const slip = slippagePctForSell(token.liquidityUsd);
   const inflowSharePct =
     score.metrics.totalVolumeUsd > 0
       ? (score.metrics.netBuyVolumeUsd / score.metrics.totalVolumeUsd) * 100
       : null;
+  const flippingFast =
+    score.people !== null &&
+    score.people.medianHoldMinutes !== null &&
+    score.people.medianHoldMinutes < 15 &&
+    (score.people.sellersPct ?? 0) >= 30;
+  const tension = flowTension(
+    score.band,
+    score.trend.direction,
+    score.momentum?.label ?? null,
+    inflowSharePct,
+    flippingFast,
+  );
   const shareUrl = `${origin}/?token=${token.address}`;
   const blinkUrl = `${origin}/api/actions/fresh-money?token=${token.address}`;
   const change = token.change24hPct ?? null;
@@ -649,7 +701,7 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
             <p className="text-[10px] uppercase tracking-[0.26em] text-muted">Fresh Money Score</p>
 
             <div className="mt-2 flex flex-wrap items-center gap-2.5">
-              <BandBadge band={score.band} label={band.label} />
+              <BandBadge band={score.band} label={score.bandLabel ?? band.label} />
               {score.flowCapped && <FadingBadge label="Fading" />}
               <NetFlowPill inflowSharePct={inflowSharePct} />
               <TrendPill direction={score.trend.direction} delta={score.trend.delta} />
@@ -659,7 +711,7 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
             <p className="mt-4 text-[15px] leading-relaxed text-slate-200">{score.story}</p>
             {score.flowCapped ? (
               <p className="mt-2 text-xs font-semibold leading-relaxed text-amber-400">
-                Capped at 60 — net outflow
+                Capped at {FLOW_CAP_SCORE} — net outflow
                 {inflowSharePct !== null ? ` ${Math.abs(inflowSharePct).toFixed(1)}% of turnover` : ""}
                 {score.momentum !== null && score.momentum.changePct !== null && !score.momentum.thin
                   ? ` and fresh volume declining ${Math.abs(score.momentum.changePct)}%`
@@ -711,7 +763,14 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
                   {score.context.inflowSharePct !== null
                     ? `, ${Math.abs(score.context.inflowSharePct).toFixed(1)}% of turnover`
                     : ""}
-                  {" "}— the wider window, so a short-window flip reads against the larger flow.
+                  {score.context.netBuyVolumeUsd !== 0 &&
+                  score.metrics.netBuyVolumeUsd !== 0 &&
+                  Math.sign(score.context.netBuyVolumeUsd) !==
+                    Math.sign(score.metrics.netBuyVolumeUsd)
+                    ? " — the wider window, so this short-window flow diverges from the larger trend."
+                    : score.context.netBuyVolumeUsd !== 0 && score.metrics.netBuyVolumeUsd !== 0
+                      ? ` — confirms the wider window's net ${score.context.netBuyVolumeUsd >= 0 ? "buying" : "selling"}.`
+                      : " — the wider window for context."}
                 </span>
               </p>
             )}
@@ -745,6 +804,20 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
                     one wallet is {formatSharePct(score.metrics.topFreshBuyerSharePct)} of the
                     fresh buying in this window, so the fresh read leans on it — read it with
                     care.
+                  </span>
+                </p>
+              )}
+            {change !== null &&
+              change >= 50 &&
+              (score.momentum?.label === "declining" ||
+                score.metrics.netBuyVolumeUsd < 0 ||
+                (score.people?.underwaterHoldersPct ?? 0) >= 50) && (
+                <p className="mt-1 text-xs leading-relaxed">
+                  <span className="font-semibold text-amber-400">Cooling off 24h run: </span>
+                  <span className="text-muted">
+                    still up {formatPct(change)} over 24h, while recent window flow is{" "}
+                    {score.metrics.netBuyVolumeUsd < 0 ? "net selling" : "losing fresh momentum"} —
+                    the score reads current wallet flow, not 24h price gains.
                   </span>
                 </p>
               )}

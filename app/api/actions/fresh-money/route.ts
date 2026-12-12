@@ -53,14 +53,14 @@ export async function GET(request: NextRequest) {
     const { token, score } = await scoreToken(address);
     const origin = originOf(request);
     const href = actionUrl(request, address);
-    const band = BAND_COPY[score.band];
+    const bandLabel = score.bandLabel ?? BAND_COPY[score.band].label;
 
     return NextResponse.json(
       {
         type: "action",
         icon: `${origin}/fresh-money-icon.png`,
         title: `Fresh Money Score — ${token.symbol}`,
-        description: `${token.symbol} scores ${score.score ?? "–"}/100: ${band.label}. ${score.story}`,
+        description: `${token.symbol} scores ${score.score ?? "–"}/100: ${bandLabel}. ${score.story}`,
         label: "Share my score",
         links: {
           actions: [
@@ -98,14 +98,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const band = BAND_COPY[score.band];
+    const bandLabel = score.bandLabel ?? BAND_COPY[score.band].label;
     const arrow = score.trend.direction === "up" ? "↑" : score.trend.direction === "down" ? "↓" : "→";
 
     return NextResponse.json(
       {
         type: "message",
         data:
-          `${token.symbol} — Fresh Money Score ${score.score}/100 ${arrow} ${band.label}. ` +
+          `${token.symbol} — Fresh Money Score ${score.score}/100 ${arrow} ${bandLabel}. ` +
           `New money: ${formatSharePct(score.metrics.newMoneyPct)} · Recycled: ${formatSharePct(score.metrics.recycledPct)} · ` +
           `Holders 7d: ${formatPct(score.metrics.holderGrowthPct)}. Data by CoinGecko.`,
       },

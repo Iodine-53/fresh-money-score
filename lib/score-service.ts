@@ -125,7 +125,6 @@ async function firstTimeFor(trades: TradeRow[], address: string): Promise<Map<st
     .sort((a, b) => b[1] - a[1])
     .map(([wallet]) => wallet);
   const checked = await checkFirstTimeBuyers(buyers.slice(0, 120), address, windowStartMs);
-  for (const wallet of buyers.slice(120)) checked.set(wallet, null);
   return checked;
 }
 
