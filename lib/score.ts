@@ -69,8 +69,12 @@ export interface ScoreResult {
   momentum: Momentum | null;
   /** Honest interval around the score (see buildScore). Null when the score is withheld. */
   scoreRange: [number, number] | null;
-  /** True when the score was capped by the flow guardrail (see buildScore): net outflow AND declining momentum. The card shows a "Fading" badge and the reason instead of letting a capped 60 read as a plain mixed score. */
+  /** True when the score was capped by the flow guardrail (see buildScore): net outflow AND declining momentum. */
   flowCapped: boolean;
+  /** True when the score was capped at THIN_CAP_SCORE (65) because the read is single-wallet driven, has thin fresh buyers, or has low confidence. */
+  thinCapped: boolean;
+  /** Plain-English reason why the thin/single-wallet guardrail capped the score below Strong. */
+  thinCapReason: string | null;
   smartMoney: SmartMoney | null;
   /** The window the caller asked for, in hours. Null for Live (no fixed window). The card uses it to show how much of the selected range the read actually covers. */
   requestedHours: number | null;
@@ -250,7 +254,10 @@ export interface PeopleCheck {
 }
 
 export const FLOW_CAP_SCORE = 49;
+export const THIN_CAP_SCORE = 65;
 const MAX_SCORE_RANGE_WIDTH = 25;
+const LOW_CONF_MAX_RANGE_WIDTH = 20;
+const MIN_FRESH_BUYERS_FOR_STRONG = 15;
 const MIN_TRADES_FOR_SCORE = 30;
 const MIN_TRADE_SIZE_USD = 100;
 
@@ -381,13 +388,14 @@ export function bandFor(
   score: number | null,
   recycledPct = 0,
   newMoneyPct = 100,
+  blockStrong = false,
 ): Band {
   if (score === null) return "unknown";
   if (score < 40) return "recycled";
   // Nearly half the volume being round-trip (or >=40% round-trip with weak
   // fresh demand) is a recycled tape even if 7d holder growth lifts the score.
   if (recycledPct >= 45 || (recycledPct >= 40 && newMoneyPct < 25)) return "recycled";
-  if (score >= 70) return "strong";
+  if (score >= 70 && !blockStrong) return "strong";
   return "mixed";
 }
 
@@ -949,56 +957,13 @@ export function buildScore(input: {
     !momentum.thin &&
     momentum.label === "declining";
   let flowCapped = false;
+  let thinCapped = false;
+  let thinCapReason: string | null = null;
   let score: number | null = null;
   let scoreRange: [number, number] | null = null;
   let fresh = freshMoneyComponent(newMoneyPct);
   let clean = cleanlinessComponent(stats.recycledPct);
   let growthScore = growthComponent(growth.pct);
-
-  if (hasEnoughTrades) {
-    let raw = 0.45 * fresh + 0.3 * clean + 0.25 * growthScore;
-    // Whale-heavy supply is easier to move and easier to fake: small penalty.
-    if (input.top10Pct !== null) raw -= Math.max(0, input.top10Pct - 60) * 0.3;
-    score = Math.round(clamp(raw, 0, 100));
-    if (shouldCapFlow && score > FLOW_CAP_SCORE) {
-      score = FLOW_CAP_SCORE;
-      flowCapped = true;
-    }
-
-    const halfWidth =
-      stats.trades <= 30
-        ? 15
-        : stats.trades < 100
-          ? 15 - ((stats.trades - 30) / 70) * 10
-          : stats.trades < 300
-            ? 5 - ((stats.trades - 100) / 200) * 3
-            : 2;
-    const wideHalf = halfWidth + (momentum !== null && momentum.thin ? 5 : 0);
-    let lo = clamp(score - wideHalf, 0, 100);
-    const hi = clamp(score + wideHalf, 0, flowCapped ? FLOW_CAP_SCORE : 100);
-    if (historyDegraded) {
-      const newMoneyPctPess =
-        stats.buyVolumeUsd > 0
-          ? (firstTimeConfirmedVolumeUsd / stats.buyVolumeUsd) * 100
-          : buyers.size > 0
-            ? (firstTimeBuyers / buyers.size) * 100
-            : 0;
-      let rawPess = 0.45 * freshMoneyComponent(newMoneyPctPess) + 0.3 * clean + 0.25 * growthScore;
-      if (input.top10Pct !== null) rawPess -= Math.max(0, input.top10Pct - 60) * 0.3;
-      lo = Math.min(lo, Math.round(clamp(rawPess, 0, 100)));
-    }
-    scoreRange = [Math.round(lo), Math.round(hi)];
-  }
-
-  let rangeTooWide = false;
-  let withheldRange: [number, number] | null = null;
-  if (scoreRange !== null && scoreRange[1] - scoreRange[0] >= MAX_SCORE_RANGE_WIDTH) {
-    rangeTooWide = true;
-    withheldRange = scoreRange;
-    score = null;
-    scoreRange = null;
-    flowCapped = false;
-  }
 
   const baseConfidence: Confidence =
     stats.trades >= 100 && stats.uniqueBuyers >= 30 && growth.pct !== null
@@ -1013,7 +978,88 @@ export function buildScore(input: {
     confidenceIdx = Math.max(0, confidenceIdx - 1);
   if (windowHours < 1) confidenceIdx = Math.max(0, confidenceIdx - 1);
   if (momentum !== null && momentum.thin) confidenceIdx = Math.max(0, confidenceIdx - 1);
-  if (rangeTooWide) confidenceIdx = 0;
+
+  const singleWalletDriven =
+    topFreshBuyerSharePct !== null && topFreshBuyerSharePct >= 35;
+  const thinFreshSample =
+    firstTimeBuyers < MIN_FRESH_BUYERS_FOR_STRONG ||
+    (momentum !== null && momentum.thin);
+  const blockStrong =
+    confidenceIdx === 0 || singleWalletDriven || thinFreshSample;
+
+  const computeRange = (centerScore: number, upperCap: number): [number, number] => {
+    const halfWidth =
+      stats.trades <= 30
+        ? 15
+        : stats.trades < 100
+          ? 15 - ((stats.trades - 30) / 70) * 10
+          : stats.trades < 300
+            ? 5 - ((stats.trades - 100) / 200) * 3
+            : 2;
+    const wideHalf = halfWidth + (momentum !== null && momentum.thin ? 5 : 0);
+    let lo = clamp(centerScore - wideHalf, 0, 100);
+    const hi = clamp(centerScore + wideHalf, 0, upperCap);
+    if (historyDegraded) {
+      const newMoneyPctPess =
+        stats.buyVolumeUsd > 0
+          ? (firstTimeConfirmedVolumeUsd / stats.buyVolumeUsd) * 100
+          : buyers.size > 0
+            ? (firstTimeBuyers / buyers.size) * 100
+            : 0;
+      let rawPess = 0.45 * freshMoneyComponent(newMoneyPctPess) + 0.3 * clean + 0.25 * growthScore;
+      if (input.top10Pct !== null) rawPess -= Math.max(0, input.top10Pct - 60) * 0.3;
+      lo = Math.min(lo, Math.round(clamp(rawPess, 0, 100)));
+    }
+    return [Math.round(lo), Math.round(hi)];
+  };
+
+  let rangeTooWide = false;
+  let withheldRange: [number, number] | null = null;
+
+  if (hasEnoughTrades) {
+    let raw = 0.45 * fresh + 0.3 * clean + 0.25 * growthScore;
+    if (input.top10Pct !== null) raw -= Math.max(0, input.top10Pct - 60) * 0.3;
+    score = Math.round(clamp(raw, 0, 100));
+    if (shouldCapFlow && score > FLOW_CAP_SCORE) {
+      score = FLOW_CAP_SCORE;
+      flowCapped = true;
+    }
+
+    const rawRange = computeRange(score, flowCapped ? FLOW_CAP_SCORE : 100);
+    const rawWidth = rawRange[1] - rawRange[0];
+    const lowConfTooThin =
+      confidenceIdx === 0 &&
+      (rawWidth >= LOW_CONF_MAX_RANGE_WIDTH || firstTimeBuyers < 8);
+
+    if (rawWidth >= MAX_SCORE_RANGE_WIDTH || lowConfTooThin) {
+      rangeTooWide = true;
+      withheldRange = rawRange;
+      score = null;
+      scoreRange = null;
+      flowCapped = false;
+      confidenceIdx = 0;
+    } else if (!flowCapped && blockStrong && score > THIN_CAP_SCORE) {
+      score = THIN_CAP_SCORE;
+      thinCapped = true;
+      if (topFreshBuyerSharePct !== null && topFreshBuyerSharePct >= 50) {
+        thinCapReason = `one wallet is ${formatSharePct(topFreshBuyerSharePct)} of fresh buying across ${firstTimeBuyers} fresh buyer${firstTimeBuyers === 1 ? "" : "s"}`;
+      } else if (singleWalletDriven && thinFreshSample) {
+        thinCapReason = `one wallet is ${formatSharePct(topFreshBuyerSharePct!)} of fresh buying and only ${firstTimeBuyers} fresh buyer${firstTimeBuyers === 1 ? "" : "s"} bought`;
+      } else if (singleWalletDriven) {
+        thinCapReason = `one wallet is ${formatSharePct(topFreshBuyerSharePct!)} of fresh buying`;
+      } else if (thinFreshSample) {
+        thinCapReason = `only ${firstTimeBuyers} fresh buyer${firstTimeBuyers === 1 ? "" : "s"} bought in this window`;
+      } else {
+        thinCapReason = "data confidence is low";
+      }
+      scoreRange = computeRange(score, THIN_CAP_SCORE);
+    } else if (!flowCapped && blockStrong) {
+      scoreRange = computeRange(score, THIN_CAP_SCORE);
+    } else {
+      scoreRange = rawRange;
+    }
+  }
+
   // Prevent a "High confidence" badge when fresh share is low (<25%) and
   // fresh volume momentum is actively declining or the flow cap fired.
   const lowFreshFading =
@@ -1034,7 +1080,7 @@ export function buildScore(input: {
   } else if (rangeTooWide && withheldRange !== null) {
     story =
       `${input.symbol} turned over ${formatUsdCompact(stats.totalVolumeUsd)} across ${stats.trades} trades over the last ${formatWindow(windowHours)}, ` +
-      `but the uncertainty range (${withheldRange[0]}–${withheldRange[1]}) is too wide to call honestly — too thin to score.`;
+      `but with ${firstTimeBuyers} fresh buyer${firstTimeBuyers === 1 ? "" : "s"} and an uncertainty range of ${withheldRange[0]}–${withheldRange[1]}, the read is too thin to score honestly.`;
   } else {
     story =
       `${input.symbol} turned over ${formatUsdCompact(stats.totalVolumeUsd)} in trades over the last ${formatWindow(windowHours)}, ` +
@@ -1046,12 +1092,18 @@ export function buildScore(input: {
     }
   }
 
-  const band = bandFor(score, stats.recycledPct, newMoneyPct);
+  const band = bandFor(score, stats.recycledPct, newMoneyPct, blockStrong);
   const bandLabel = rangeTooWide
     ? "Too thin to score"
     : band === "recycled" && score !== null && score >= 40
       ? "Heavy round-trip"
-      : BAND_COPY[band].label;
+      : band === "mixed" && topFreshBuyerSharePct !== null && topFreshBuyerSharePct >= 50
+        ? "Single-wallet driven"
+        : thinCapped
+          ? thinFreshSample || confidence === "low"
+            ? "Thin fresh sample"
+            : "Narrow fresh base"
+          : BAND_COPY[band].label;
 
   return {
     score,
@@ -1085,6 +1137,8 @@ export function buildScore(input: {
     momentum,
     scoreRange,
     flowCapped,
+    thinCapped,
+    thinCapReason,
     smartMoney: analyzeSmartMoney(trades, input.activity),
     requestedHours: input.requestedHours,
     // The context must actually be wider than the scored window: Live reads

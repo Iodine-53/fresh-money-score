@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { ScoreResponse } from "./api-types";
 import type { Band, Confidence, MomentumLabel } from "@/lib/score";
-import { BAND_COPY, FLOW_CAP_SCORE, SMART_MONEY_MIN_TOKENS, flowTension, slippagePctForSell } from "@/lib/score";
+import { BAND_COPY, FLOW_CAP_SCORE, SMART_MONEY_MIN_TOKENS, THIN_CAP_SCORE, flowTension, slippagePctForSell } from "@/lib/score";
 import {
   formatPct,
   formatPrice,
@@ -517,6 +517,9 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
             {" "}
             Thin read — only {m.freshBuyers} fresh buyer
             {m.freshBuyers === 1 ? "" : "s"} in this window, so one wallet can move the bars.
+            {m.topFreshBuyerSharePct !== null && m.topFreshBuyerSharePct >= 50
+              ? ` One wallet accounts for ${formatSharePct(m.topFreshBuyerSharePct)} of the fresh volume shown in these bars.`
+              : ""}
           </>
         )}
       </p>
@@ -769,6 +772,10 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
                   ? ` and fresh volume declining ${Math.abs(score.momentum.changePct)}%`
                   : ""}
                 .
+              </p>
+            ) : score.thinCapped && score.thinCapReason ? (
+              <p className="mt-2 text-xs font-semibold leading-relaxed text-amber-400">
+                Capped at {THIN_CAP_SCORE} — {score.thinCapReason}, so this window cannot earn Strong.
               </p>
             ) : (
               tension !== null && (
