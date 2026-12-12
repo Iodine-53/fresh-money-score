@@ -48,7 +48,10 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   badges ("Net selling 22.2%" in red, "Net buying" in green, "Net flow neutral" in grey when
   under 2% of turnover) and with its share of turnover in the small line below the story:
   under 2% of turnover it reads "basically neutral", because a few thousand dollars
-  on hundreds of thousands of turnover is noise, not a signal.
+  on hundreds of thousands of turnover is noise, not a signal. A short window can flip on one
+  burst rolling in or out, so the card also shows the net flow over a wider window beside it
+  (Live and 30m read against 1h, 1h against 24h) — a green 30m inside a larger outflow reads
+  as what it is.
 - **Flow cap** — when the money is leaving (net outflow) *and* the fresh buying is falling
   (declining momentum), the score is capped at 60 — the top of "mixed" — so the headline cannot
   read healthy while sellers are winning. This is a stated guardrail, not a calibrated weight: it
@@ -63,14 +66,21 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   pessimistic score when the 29-day history check was incomplete.
 - **Burst detection** — when over 40% of a window's trades land in a single minute, the card
   flags it as burst-driven: the score leans on a short burst, so read it with care.
+- **Fragility flags** — the numbers are never capped or smoothed, but the card names it when a
+  read leans on a narrow base: one wallet accounting for 35% or more of the fresh buying
+  ("Single-wallet driven"), or holders flipping fast (median hold under 15 minutes with at
+  least 30% of buyers already sold). A whale buy is real buying pressure; the flag just says
+  the green pills may rest on it.
 - **Smart money (lite)** — whether the experienced wallets are accumulating or exiting: the top
   20 buyers by volume are checked for how many different tokens they traded in the 29 days
   before the window (at least 3 counts as experienced), and their net buying is shown — with the
   other wallets' net stated when the two point opposite ways.
 - **Confidence badge** — high / medium / low, shown on the card next to the band, driven by trade
-  count, buyer count, holder history, history completeness, window coverage, and window span; it drops a
+  count, buyer count, holder history, history completeness, window coverage, window span, and
+  fresh-buyer breadth; it drops a
   level when the 29-day history check was incomplete, the window covers less than half of the
-  range selected, or the window spans under an hour.
+  range selected, the window spans under an hour, or fewer than 15 fresh buyers bought (the
+  fresh leg is 45% of the score, so thin fresh data makes the score itself less certain).
 - **Liquidity and slippage** — total reserves across the token's pools, and the estimated price
   impact of a $1,000 sell, so a buyer can see whether they can realistically exit.
 - **My Bag** — connect a wallet (Phantom / Solflare) or paste any Solana address (there is a
@@ -172,14 +182,16 @@ All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
    The trend is the share, the momentum is the volume in dollars — they are named differently on
    the card so they cannot be confused.
 7. **Confidence** — `high` with ≥100 trades from ≥30 buyers and holder history, `medium` with
-   ≥30 trades from ≥10 buyers, otherwise `low`. Then three honesty drops, one level each: an
+   ≥30 trades from ≥10 buyers, otherwise `low`. Then four honesty drops, one level each: an
    incomplete 29-day history check, a window covering less than half of what was asked for
-   (a busy token's "24h" can be its last 1.35h), and a window spanning under an hour (one market
+   (a busy token's "24h" can be its last 1.35h), a window spanning under an hour (one market
    regime — Live and the 30m range on a hot token top out at medium; a quiet token whose Live
-   window spans hours is unaffected). Below 30 trades the score is withheld (`null`)
+   window spans hours is unaffected), and thin fresh data (fewer than 15 distinct first-time
+   buyers — the fresh leg is 45% of the score, so it then rests on few wallets; the same flag
+   widens the range and hides the momentum headline). Below 30 trades the score is withheld (`null`)
    rather than guessed, and the story says so. The card shows the confidence as a badge next to
    the band, with the reason (trade count, buyer count, holder history, history completeness,
-   window coverage, window span) in the breakdown. A window of many trades from a handful of wallets is less
+   window coverage, window span, fresh-buyer breadth) in the breakdown. A window of many trades from a handful of wallets is less
    trustworthy than the same trades from many wallets, which is why buyer count is part of the
    rule.
 8. **Score range** — when a score exists it carries an interval, not just a point. The half-width

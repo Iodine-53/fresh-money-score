@@ -53,13 +53,26 @@ export interface TokenScorePayload {
 export async function scoreToken(address: string, range: RangeKey = "live"): Promise<TokenScorePayload> {
   const token = await getTokenInfo(address);
 
-  const [trades, holders, top, market] = await Promise.all([
+  // The wider-window context: a short window can flip on one burst rolling
+  // in or out, so the card shows the net flow over a longer lookback beside
+  // it. Live and 30m read against 1h, 1h against 24h, and 24h has no wider
+  // window. The fetch is best-effort — if it fails, the card simply omits
+  // the context line rather than failing the score.
+  const contextRange: Exclude<RangeKey, "live"> | null =
+    range === "live" || range === "30m" ? "1h" : range === "1h" ? "24h" : null;
+
+  const [trades, holders, top, market, contextTrades] = await Promise.all([
     range === "live"
       ? getTrades(address)
       : getTradesRange(address, Date.now() - RANGE_MS[range], Date.now()),
     getHoldersChart(address, 7),
     getTopHolders(address),
     token.coingeckoCoinId ? getCoinMarket(token.coingeckoCoinId) : Promise.resolve(null),
+    contextRange
+      ? getTradesRange(address, Date.now() - RANGE_MS[contextRange], Date.now()).catch(
+          () => [] as TradeRow[],
+        )
+      : Promise.resolve([] as TradeRow[]),
   ]);
 
   if (market) {
@@ -87,6 +100,8 @@ export async function scoreToken(address: string, range: RangeKey = "live"): Pro
     activity,
     priceUsd: token.priceUsd,
     requestedHours: range === "live" ? null : RANGE_MS[range] / 3_600_000,
+    contextTrades,
+    contextRange: contextRange ?? undefined,
   });
 
   return { token, score, computedAt: new Date().toISOString() };

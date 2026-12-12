@@ -276,6 +276,9 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
               ? `, covers ${formatWindow(data.score.metrics.windowHours)} of ${formatWindow(data.score.requestedHours)} selected`
               : ""}
             {data.score.metrics.windowHours < 1 ? ", window under an hour" : ""}
+            {data.score.momentum !== null && data.score.momentum.thin
+              ? `, thin fresh data (${data.score.momentum.freshBuyers} fresh buyer${data.score.momentum.freshBuyers === 1 ? "" : "s"})`
+              : ""}
             .
             On thin data (medium or low confidence) the ring shows a likely range instead of one number — the
             range widens as the trade count falls, widens further when fewer than 15 fresh buyers
@@ -691,6 +694,39 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
                   : ". Positive means more money entered than left."}
               </span>
             </p>
+            {score.context !== null && (
+              <p className="mt-1 text-xs leading-relaxed">
+                <span className="text-muted">{score.context.range} context: </span>
+                <span
+                  className={`font-semibold tabular-nums ${
+                    score.context.netBuyVolumeUsd >= 0 ? "text-lime-400" : "text-red-400"
+                  }`}
+                >
+                  {score.context.netBuyVolumeUsd >= 0 ? "+" : "−"}
+                  {formatUsdCompact(Math.abs(score.context.netBuyVolumeUsd))}
+                </span>
+                <span className="text-muted">
+                  {" "}
+                  net {score.context.netBuyVolumeUsd >= 0 ? "buying" : "selling"}
+                  {score.context.inflowSharePct !== null
+                    ? `, ${Math.abs(score.context.inflowSharePct).toFixed(1)}% of turnover`
+                    : ""}
+                  {" "}— the wider window, so a short-window flip reads against the larger flow.
+                </span>
+              </p>
+            )}
+            {score.people !== null &&
+              score.people.medianHoldMinutes !== null &&
+              score.people.medianHoldMinutes < 15 &&
+              (score.people.sellersPct ?? 0) >= 30 && (
+                <p className="mt-1 text-xs leading-relaxed">
+                  <span className="font-semibold text-amber-400">Flipping fast: </span>
+                  <span className="text-muted">
+                    median hold {formatHold(score.people.medianHoldMinutes)}, and{" "}
+                    {formatSharePct(score.people.sellersPct ?? 0)} of buyers already sold.
+                  </span>
+                </p>
+              )}
             {score.metrics.burstDriven && (
               <p className="mt-1 text-xs leading-relaxed">
                 <span className="font-semibold text-amber-400">Burst-driven: </span>
@@ -700,6 +736,18 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
                 </span>
               </p>
             )}
+            {score.metrics.topFreshBuyerSharePct !== null &&
+              score.metrics.topFreshBuyerSharePct >= 35 &&
+              (score.metrics.newMoneyPct >= 10 || Math.abs(score.trend.delta) >= 5) && (
+                <p className="mt-1 text-xs leading-relaxed">
+                  <span className="font-semibold text-amber-400">Single-wallet driven: </span>
+                  <span className="text-muted">
+                    one wallet is {formatSharePct(score.metrics.topFreshBuyerSharePct)} of the
+                    fresh buying in this window, so the fresh read leans on it — read it with
+                    care.
+                  </span>
+                </p>
+              )}
             {slip !== null && token.liquidityUsd !== null && (
               <p className="mt-1 text-xs leading-relaxed">
                 <span className="text-muted">

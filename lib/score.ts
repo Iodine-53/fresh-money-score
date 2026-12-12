@@ -40,6 +40,19 @@ export interface Metrics extends WindowStats {
   firstTimeBuyVolumeUsd: number;
   /** True when the 29-day history check failed for at least one buyer, so part of newMoneyPct falls back to the in-window read. */
   historyDegraded: boolean;
+  /** The largest single fresh buyer's share of the fresh buy volume, in %. Null when there is no fresh buy volume. High values mean the fresh read leans on one wallet. */
+  topFreshBuyerSharePct: number | null;
+}
+
+/** The net flow over a wider window than the scored one, for context: a short window can flip on one burst rolling in or out, so the card shows the larger flow beside it. */
+export interface ContextFlow {
+  /** The context window's label, e.g. "1h" or "24h". */
+  range: string;
+  netBuyVolumeUsd: number;
+  /** Signed net inflow as a % of the context window's turnover. Null when there is no turnover. */
+  inflowSharePct: number | null;
+  turnoverUsd: number;
+  trades: number;
 }
 
 export interface ScoreResult {
@@ -59,6 +72,8 @@ export interface ScoreResult {
   smartMoney: SmartMoney | null;
   /** The window the caller asked for, in hours. Null for Live (no fixed window). The card uses it to show how much of the selected range the read actually covers. */
   requestedHours: number | null;
+  /** Net flow over a wider window (see ContextFlow). Null when there is no wider window, its fetch failed, or it has too few trades to read. */
+  context: ContextFlow | null;
 }
 
 export type SmartMoneyLabel = "accumulating" | "exiting" | "even";
@@ -704,6 +719,26 @@ export function analyzeMomentum(
   };
 }
 
+/** Net flow over a set of trades, for the wider-window context read. Null when the window has too few trades to read a flow from. */
+function contextFlowOf(trades: TradeRow[], range: string): ContextFlow | null {
+  if (trades.length < 10) return null;
+  let buy = 0;
+  let sell = 0;
+  for (const t of trades) {
+    if (t.kind === "buy") buy += t.volumeUsd;
+    else sell += t.volumeUsd;
+  }
+  const turnoverUsd = buy + sell;
+  const netBuyVolumeUsd = buy - sell;
+  return {
+    range,
+    netBuyVolumeUsd,
+    inflowSharePct: turnoverUsd > 0 ? (netBuyVolumeUsd / turnoverUsd) * 100 : null,
+    turnoverUsd,
+    trades: trades.length,
+  };
+}
+
 export function buildScore(input: {
   trades: TradeRow[];
   holders: HolderPoint[];
@@ -729,6 +764,13 @@ export function buildScore(input: {
    * fixed window. Drives the coverage read and the confidence drops below.
    */
   requestedHours: number | null;
+  /**
+   * Trades from a wider window than the scored one, for the context net-flow
+   * read. Optional: omitted (or too few) means no context line on the card.
+   */
+  contextTrades?: TradeRow[];
+  /** The context window's label, e.g. "1h" or "24h". Required with contextTrades. */
+  contextRange?: string;
 }): ScoreResult {
   const trades = [...input.trades].sort((a, b) => a.ts - b.ts);
   const stats = analyzeWindow(trades);
@@ -758,6 +800,12 @@ export function buildScore(input: {
   let firstTimeBuyVolumeUsd = 0;
   let firstTimeConfirmedVolumeUsd = 0;
   let historyDegraded = false;
+  // Per-wallet fresh buy volume, for the concentration read: how much of the
+  // fresh buying is a single wallet. Same fresh condition as the volume
+  // total, so the share reconciles with firstTimeBuyVolumeUsd. The numbers
+  // themselves are never capped — a whale buy is real buying pressure — but
+  // the card flags it when the fresh read leans on one wallet.
+  const freshBuyByWallet = new Map<string, number>();
   for (const w of buyers) if (input.firstTime.get(w) === true) firstTimeBuyers += 1;
   for (const t of trades) {
     // A trade with no signing wallet cannot be attributed: it is neither
@@ -768,8 +816,13 @@ export function buildScore(input: {
     if (status === true) firstTimeConfirmedVolumeUsd += t.volumeUsd;
     if (status === true || (status === null && !sellers.has(t.wallet))) {
       firstTimeBuyVolumeUsd += t.volumeUsd;
+      freshBuyByWallet.set(t.wallet, (freshBuyByWallet.get(t.wallet) ?? 0) + t.volumeUsd);
     }
   }
+  const topFreshBuyerSharePct =
+    firstTimeBuyVolumeUsd > 0 && freshBuyByWallet.size > 0
+      ? (Math.max(...freshBuyByWallet.values()) / firstTimeBuyVolumeUsd) * 100
+      : null;
   // Volume-weighted, with a wallet-count fallback when there is no buy volume.
   // The count fallback mirrors the volume rule (first-time, plus unknown
   // one-way wallets) so the two paths cannot disagree.
@@ -882,11 +935,11 @@ export function buildScore(input: {
   // Confidence is driven by sample size AND breadth: a window of 300 trades
   // from 5 wallets is less trustworthy than the same trades from 50 wallets.
   // Holder history is the third leg — without it the growth leg is a guess.
-  // Then three honesty drops, one level each: an incomplete 29-day history
-  // check (part of the new-money read is a fallback guess), and a window that
+  // Then four honesty drops, one level each: an incomplete 29-day history
+  // check (part of the new-money read is a fallback guess), a window that
   // covers less than half of what was asked for (a busy token's "24h" can be
-  // its last 1.35h). The badge must never say High while the fine print says
-  // the data is partial.
+  // its last 1.35h), a sub-hour span, and thin fresh data. The badge must
+  // never say High while the fine print says the data is partial.
   const baseConfidence: Confidence =
     stats.trades >= 100 && stats.uniqueBuyers >= 30 && growth.pct !== null
       ? "high"
@@ -903,6 +956,12 @@ export function buildScore(input: {
   // an hour on a hot token, so they top out at medium; a quiet token whose
   // Live window spans hours is unaffected.
   if (windowHours < 1) confidenceIdx = Math.max(0, confidenceIdx - 1);
+  // Thin fresh data: the fresh leg is 45% of the score, and when fewer than
+  // 15 distinct first-time buyers bought, that leg rests on few wallets — the
+  // same flag that widens the range and hides the momentum headline. The
+  // badge must not say Medium while the momentum panel says one wallet can
+  // move the bars.
+  if (momentum !== null && momentum.thin) confidenceIdx = Math.max(0, confidenceIdx - 1);
   const confidence = CONFIDENCE_ORDER[confidenceIdx];
 
   let story: string;
@@ -931,6 +990,7 @@ export function buildScore(input: {
       firstTimeBuyers,
       firstTimeBuyVolumeUsd,
       historyDegraded,
+      topFreshBuyerSharePct,
       holderGrowthPct: growth.pct,
       holderCountStart: growth.start,
       holderCountEnd: growth.end,
@@ -953,5 +1013,14 @@ export function buildScore(input: {
     flowCapped,
     smartMoney: analyzeSmartMoney(trades, input.activity),
     requestedHours: input.requestedHours,
+    // The context must actually be wider than the scored window: Live reads
+    // the 300 most recent trades, which on a quiet token can span many
+    // hours, and then a 1h context would be narrower, not wider.
+    context:
+      input.contextTrades &&
+      input.contextRange &&
+      !(input.requestedHours === null && windowHours >= 1)
+        ? contextFlowOf(input.contextTrades, input.contextRange)
+        : null,
   };
 }
