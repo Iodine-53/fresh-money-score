@@ -342,11 +342,38 @@ export function bandFor(score: number | null): Band {
 }
 
 export const BAND_COPY: Record<Band, { label: string; short: string }> = {
-  strong: { label: "Strong new demand", short: "Strong" },
-  mixed: { label: "Mixed — watch closely", short: "Mixed" },
+  // Band labels describe the LEVEL (the mix right now), never the direction
+  // of the flow — "Strong new demand" read as a verdict on the buying
+  // happening now, while the score is a snapshot of the mix. The direction
+  // lives in the trend and the momentum, and the tension line names it when
+  // the two disagree.
+  strong: { label: "Strong fresh mix", short: "Strong" },
+  mixed: { label: "Mixed fresh and recycled", short: "Mixed" },
   recycled: { label: "Mostly recycled", short: "Recycled" },
   unknown: { label: "Not enough data", short: "No score" },
 };
+
+/**
+ * The level-vs-direction tension line. The band is a level (the mix right
+ * now); the trend and the momentum are direction (where the fresh buying is
+ * heading). When they point opposite ways the headline alone misleads, so
+ * the card names the tension in one line. Only the two clear disagreements
+ * get a line: a strong mix with fading flow, and a recycled mix with rising
+ * flow. A mixed band already says the read is mixed, so it gets no line.
+ */
+export function flowTension(
+  band: Band,
+  trendDirection: Direction,
+  momentumLabel: MomentumLabel | null,
+): string | null {
+  const fading = trendDirection === "down" || momentumLabel === "declining";
+  const rising = trendDirection === "up" || momentumLabel === "accelerating";
+  if (band === "strong" && fading && !rising)
+    return "The mix is still strong, but the flow is fading.";
+  if (band === "recycled" && rising && !fading)
+    return "The mix is weak, but fresh buying is picking up.";
+  return null;
+}
 
 function growthPhrase(growth: number | null): string {
   if (growth === null) return "holder history is not available for this token yet";

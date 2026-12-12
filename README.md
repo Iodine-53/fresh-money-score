@@ -16,9 +16,15 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
 
   | Score | Band | Meaning |
   |---|---|---|
-  | 70–100 | 🟢 **Strong new demand** | Buying is mostly one-way; wallets that buy do not flip it back. |
-  | 40–69 | 🟠 **Mixed — watch closely** | Some fresh demand, but a large share of volume round-trips. |
+  | 70–100 | 🟢 **Strong fresh mix** | The mix is fresh-heavy: mostly first-time buying, little round-tripping, holders growing. |
+  | 40–69 | 🟠 **Mixed fresh and recycled** | Some fresh demand, but a large share of volume round-trips. |
   | 0–39 | 🔴 **Mostly recycled** | Volume is dominated by wallets trading in circles. |
+
+  Band labels describe the level (the mix right now), never the direction of the flow. When the
+  level and the direction disagree, the card names it in one line under the story: a strong mix
+  with fading flow reads "The mix is still strong, but the flow is fading.", and a recycled mix
+  with rising flow reads "The mix is weak, but fresh buying is picking up." A mixed band gets no
+  line — it already says the read is mixed.
 
 - **One plain-English story sentence** grounded in the actual metrics (no boilerplate).
 - **"Why this score?"** — collapsed by default, showing the three plain metrics: **New money %**,
@@ -147,8 +153,10 @@ All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
          − concentration penalty  (top-10 holders above 60% of supply)
    ```
 
-6. **Trend (↑/→/↓)** — the same new-money / recycled math on the **recent half** of the window vs
-   the **earlier half**; a ≥5-point swing sets the arrow.
+6. **Trend (↑/→/↓)** — the fresh share (percentage points of buy volume from first-time buyers)
+   on the **recent half** of the window vs the **earlier half**; a ≥5-point swing sets the arrow.
+   The trend is the share, the momentum is the volume in dollars — they are named differently on
+   the card so they cannot be confused.
 7. **Confidence** — `high` with ≥100 trades from ≥30 buyers and holder history, `medium` with
    ≥30 trades from ≥10 buyers, otherwise `low`. Then three honesty drops, one level each: an
    incomplete 29-day history check, a window covering less than half of what was asked for

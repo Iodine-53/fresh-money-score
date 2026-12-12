@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import type { ScoreResponse } from "./api-types";
 import type { Band, Confidence, MomentumLabel } from "@/lib/score";
-import { BAND_COPY, slippagePctForSell } from "@/lib/score";
+import { BAND_COPY, flowTension, slippagePctForSell } from "@/lib/score";
 import {
   formatPct,
   formatPrice,
@@ -564,6 +564,7 @@ function SmartMoneyPanel({ data }: { data: ScoreResponse }) {
 export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: string }) {
   const { token, score } = data;
   const band = BAND_COPY[score.band];
+  const tension = flowTension(score.band, score.trend.direction, score.momentum?.label ?? null);
   const slip = slippagePctForSell(token.liquidityUsd);
   const inflowSharePct =
     score.metrics.totalVolumeUsd > 0
@@ -634,6 +635,11 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
             </div>
 
             <p className="mt-4 text-[15px] leading-relaxed text-slate-200">{score.story}</p>
+            {tension !== null && (
+              <p className="mt-2 text-xs font-semibold leading-relaxed text-amber-400">
+                {tension}
+              </p>
+            )}
             <p className="mt-2 text-xs leading-relaxed text-muted">{score.trend.label}.</p>
             <p className="mt-1 text-xs leading-relaxed">
               <span className="text-muted">Net inflow in this window: </span>
