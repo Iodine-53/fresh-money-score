@@ -23,7 +23,7 @@ import {
   formatWindow,
   shortAddress,
 } from "@/lib/format";
-import { BAND_STYLE, BandBadge, FadingBadge, MetricBar, TrendPill } from "./ui";
+import { BAND_STYLE, BandBadge, FadingBadge, MetricBar, NetFlowPill, TrendPill } from "./ui";
 
 const CONFIDENCE_STYLE: Record<Confidence, { label: string; className: string }> = {
   high: { label: "High confidence", className: "border-lime-400/30 bg-lime-400/10 text-lime-300" },
@@ -278,7 +278,8 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
             {data.score.metrics.windowHours < 1 ? ", window under an hour" : ""}
             .
             On thin data (medium or low confidence) the ring shows a likely range instead of one number — the
-            range widens as the trade count falls, and stretches down to the pessimistic score when
+            range widens as the trade count falls, widens further when fewer than 15 fresh buyers
+            appear, and stretches down to the pessimistic score when
             the 29-day history check was incomplete. A burst-driven flag means over 40% of trades
             landed in a single minute. Raw inputs:{" "}
             <span className="text-slate-300">CoinGecko Onchain</span> token trades, 29-day wallet
@@ -468,14 +469,24 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
         Fresh Volume Momentum
       </p>
       <div className="mt-3 flex flex-wrap items-baseline gap-3">
-        <p className={`text-2xl font-bold leading-tight ${copy.color}`}>
-          {m.changePct === null
-            ? "From zero"
-            : `${(Math.round(m.changePct) || 0) >= 0 ? "+" : ""}${Math.round(m.changePct) || 0}%`}
-        </p>
-        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${copy.badge}`}>
-          {copy.label}
-        </span>
+        {m.thin ? (
+          // A bold green/red percentage on fewer than 15 fresh buyers is
+          // noise presented as a verdict — the fitted line flips sign as
+          // the window rolls. Hide the headline and say so; the bars are
+          // the data, and the thin note below says why there is no number.
+          <p className="text-2xl font-bold leading-tight text-slate-400">Not enough data</p>
+        ) : (
+          <>
+            <p className={`text-2xl font-bold leading-tight ${copy.color}`}>
+              {m.changePct === null
+                ? "From zero"
+                : `${(Math.round(m.changePct) || 0) >= 0 ? "+" : ""}${Math.round(m.changePct) || 0}%`}
+            </p>
+            <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${copy.badge}`}>
+              {copy.label}
+            </span>
+          </>
+        )}
       </div>
       <p className="mt-1 text-sm leading-relaxed text-muted">
         Change in fresh-buy volume across the window, from the median trend through all four
@@ -637,6 +648,7 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
             <div className="mt-2 flex flex-wrap items-center gap-2.5">
               <BandBadge band={score.band} label={band.label} />
               {score.flowCapped && <FadingBadge label="Fading" />}
+              <NetFlowPill inflowSharePct={inflowSharePct} />
               <TrendPill direction={score.trend.direction} delta={score.trend.delta} />
               <ConfidenceBadge confidence={score.confidence} />
             </div>
@@ -646,7 +658,7 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
               <p className="mt-2 text-xs font-semibold leading-relaxed text-amber-400">
                 Capped at 60 — net outflow
                 {inflowSharePct !== null ? ` ${Math.abs(inflowSharePct).toFixed(1)}% of turnover` : ""}
-                {score.momentum !== null && score.momentum.changePct !== null
+                {score.momentum !== null && score.momentum.changePct !== null && !score.momentum.thin
                   ? ` and fresh volume declining ${Math.abs(score.momentum.changePct)}%`
                   : ""}
                 .
@@ -674,7 +686,7 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
                 — buy volume minus sell volume
                 {inflowSharePct !== null
                   ? `, ${Math.abs(inflowSharePct).toFixed(1)}% of turnover${
-                      Math.abs(inflowSharePct) < 2 ? ", basically neutral" : ""
+                      Math.abs(inflowSharePct) <= 2 ? ", basically neutral" : ""
                     }.`
                   : ". Positive means more money entered than left."}
               </span>

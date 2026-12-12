@@ -848,6 +848,10 @@ export function buildScore(input: {
     // history check failed for some wallets, the low end also extends to the
     // pessimistic score — the same formula with unknown wallets counted as
     // NOT fresh — because that is the real uncertainty the fallback hides.
+    // And when the fresh data is thin (fewer than 15 distinct first-time
+    // buyers), the fresh leg — 45% of the score — rests on few wallets, so
+    // the score itself is less certain and the range widens by 5 points.
+    // A stated choice, like the cap at 60, not a derived number.
     const halfWidth =
       stats.trades <= 30
         ? 15
@@ -856,10 +860,11 @@ export function buildScore(input: {
           : stats.trades < 300
             ? 5 - ((stats.trades - 100) / 200) * 3
             : 2;
-    let lo = clamp(score - halfWidth, 0, 100);
+    const wideHalf = halfWidth + (momentum !== null && momentum.thin ? 5 : 0);
+    let lo = clamp(score - wideHalf, 0, 100);
     // When the cap bit, the likely range tops out at the cap too: a ring
     // showing 45-75 next to "Capped at 60" would contradict the headline.
-    const hi = clamp(score + halfWidth, 0, flowCapped ? 60 : 100);
+    const hi = clamp(score + wideHalf, 0, flowCapped ? 60 : 100);
     if (historyDegraded) {
       const newMoneyPctPess =
         stats.buyVolumeUsd > 0

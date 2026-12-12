@@ -32,6 +32,34 @@ export function FadingBadge({ label }: { label: string }) {
   );
 }
 
+/** The net flow pill, shown in the hero badges so the money direction is visible at a glance — not buried in the small grey line. Red when sellers are winning, green when buyers are, grey when it is basically neutral (under 2% of turnover). Same size as the band badge. */
+export function NetFlowPill({ inflowSharePct }: { inflowSharePct: number | null }) {
+  if (inflowSharePct === null) return null;
+  const pct = Math.abs(inflowSharePct);
+  const selling = inflowSharePct < -2;
+  const buying = inflowSharePct > 2;
+  const Icon = selling ? TrendingDown : buying ? TrendingUp : Minus;
+  const tone = selling
+    ? "border-dangerish/30 bg-dangerish/10 text-dangerish"
+    : buying
+      ? "border-fresh/30 bg-fresh/10 text-fresh"
+      : "border-white/10 bg-white/5 text-slate-400";
+  const text = selling
+    ? `↓ Net selling ${pct.toFixed(1)}%`
+    : buying
+      ? `↑ Net buying ${pct.toFixed(1)}%`
+      : "Net flow neutral";
+  return (
+    <span
+      className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold tabular-nums ${tone}`}
+      title="Net inflow in this window — buy volume minus sell volume, as a share of turnover"
+    >
+      <Icon size={13} />
+      {text}
+    </span>
+  );
+}
+
 export function TrendPill({ direction, delta }: { direction: Direction; delta: number }) {
   const up = direction === "up";
   const down = direction === "down";

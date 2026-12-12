@@ -40,10 +40,14 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   split into 4 equal slices, fresh buy volume per slice, and the % change of the Theil-Sen
   median trend across all four slices, with an Accelerating / Steady / Declining badge; the
   card flags the read as thin when fewer than 15 fresh buyers bought in the whole window.
-  The momentum is fresh volume in dollars; the score's trend pill is the fresh share, so the
-  two cannot be confused.
-- **Net inflow** — buy volume minus sell volume in the window, shown on the card with its share
-  of turnover: under 2% of turnover it reads "basically neutral", because a few thousand dollars
+  When the read is thin, the headline % and badge are hidden and the card says "Not enough
+  data" instead — a bold green number on few buyers flips sign as the window rolls, so it is
+  not presented as a verdict. The bars stay: they are the data. The momentum is fresh volume
+  in dollars; the score's trend pill is the fresh share, so the two cannot be confused.
+- **Net inflow** — buy volume minus sell volume in the window, shown as a pill in the hero
+  badges ("Net selling 22.2%" in red, "Net buying" in green, "Net flow neutral" in grey when
+  under 2% of turnover) and with its share of turnover in the small line below the story:
+  under 2% of turnover it reads "basically neutral", because a few thousand dollars
   on hundreds of thousands of turnover is noise, not a signal.
 - **Flow cap** — when the money is leaving (net outflow) *and* the fresh buying is falling
   (declining momentum), the score is capped at 60 — the top of "mixed" — so the headline cannot
@@ -179,7 +183,9 @@ All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
    trustworthy than the same trades from many wallets, which is why buyer count is part of the
    rule.
 8. **Score range** — when a score exists it carries an interval, not just a point. The half-width
-   shrinks with sample size (±15 at 30 trades, ±5 at 100, ±2 at 300+). When the 29-day history
+   shrinks with sample size (±15 at 30 trades, ±5 at 100, ±2 at 300+), and widens by 5 points
+   when the fresh data is thin (fewer than 15 distinct first-time buyers), because the fresh
+   leg — 45% of the score — then rests on few wallets. When the 29-day history
    check failed for some wallets, the low end extends to the pessimistic score — the same formula
    with unknown wallets counted as NOT fresh. The card shows the range instead of the number when
    confidence is medium or low; on high confidence it shows the number.
@@ -252,7 +258,8 @@ endpoint — a mid-window spike or a quiet first hour — cannot set the badge o
 number still cannot capture a spike-then-fall shape, so the card shows the four slices as bars
 plus the count of new buyers in the latest slice: the bars are the real read, the % is only the
 overall direction. When fewer than 15 distinct fresh buyers bought in the whole window the card
-says the read is thin, because one wallet can move the bars. The momentum is fresh **volume** in
+says the read is thin and replaces the headline % and badge with "Not enough data", because one
+wallet can move the bars. The momentum is fresh **volume** in
 dollars; the score's trend pill is the fresh **share** (percentage points) — the two are named
 differently on the card so they cannot be confused: the share can hold while the dollars fall.
 
@@ -338,7 +345,7 @@ app/
     ScoreCard.tsx              # hero score, band, trend, story, "Why this score?", People Check, Momentum, Smart money, share/blink
     BagPanel.tsx               # My Bag: connect / paste / sample wallet
     WalletButton.tsx           # client-only WalletMultiButton
-    ui.tsx                     # badge, trend pill, metric bar, skeletons
+    ui.tsx                     # badge, fading badge, net flow pill, trend pill, metric bar, skeletons
     api-types.ts               # shared response types
   api/
     score/route.ts             # GET /api/score
