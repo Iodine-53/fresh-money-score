@@ -23,7 +23,7 @@ import {
   formatWindow,
   shortAddress,
 } from "@/lib/format";
-import { BAND_STYLE, BandBadge, FadingBadge, MetricBar, NetFlowPill, TrendPill } from "./ui";
+import { BAND_STYLE, BandBadge, FadingBadge, FlippingBadge, MetricBar, NetFlowPill, TrendPill } from "./ui";
 
 const CONFIDENCE_STYLE: Record<Confidence, { label: string; className: string }> = {
   high: { label: "High confidence", className: "border-lime-400/30 bg-lime-400/10 text-lime-300" },
@@ -357,6 +357,9 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
               <p className={`mt-2 text-2xl font-bold leading-tight ${underwaterColor}`}>
                 {formatSharePct(p.underwaterHoldersPct)} of holders underwater
               </p>
+              <p className="mt-1 text-xs font-medium text-slate-300">
+                Only counts wallets that bought inside this {formatWindow(data.score.metrics.windowHours)} window.
+              </p>
               <p className="mt-1 text-sm leading-relaxed text-muted">
                 {p.breakEvenWallUsd !== null
                   ? `Break-even wall ${formatPrice(p.breakEvenWallUsd)} — the price this token must reach for them to sell without a loss.`
@@ -581,6 +584,26 @@ function SmartMoneyPanel({ data }: { data: ScoreResponse }) {
         } ${formatUsdCompact(Math.abs(othersNetUsd))} in the same window.`
       : null;
 
+  const tokenWeakening =
+    data.score.metrics.netBuyVolumeUsd < 0 ||
+    data.score.momentum?.label === "declining" ||
+    data.score.trend.direction === "down";
+  const tokenStrengthening =
+    data.score.metrics.netBuyVolumeUsd > 0 &&
+    (data.score.momentum?.label === "accelerating" || data.score.trend.direction === "up");
+  const trendRead =
+    s.smartBuyers === 0
+      ? null
+      : s.smartNetUsd > 0
+        ? tokenWeakening
+          ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) against a fading/selling tape.`
+          : `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) in line with ${tokenStrengthening ? "rising demand" : "overall buying"}.`
+        : s.smartNetUsd < 0
+          ? tokenStrengthening || data.score.metrics.netBuyVolumeUsd > 0
+            ? `Experienced wallets are net selling (−${formatUsdCompact(Math.abs(s.smartNetUsd))}) into broader buying.`
+            : `Experienced wallets are net selling (−${formatUsdCompact(Math.abs(s.smartNetUsd))}) alongside the broader selloff.`
+          : "Experienced wallets are flat (net $0) relative to the token's trend.";
+
   return (
     <div className="mt-7 border-t border-white/8 pt-5">
       <p className="flex items-center gap-2 text-base font-bold text-slate-100">
@@ -590,6 +613,9 @@ function SmartMoneyPanel({ data }: { data: ScoreResponse }) {
       <p className={`mt-2 text-2xl font-bold leading-tight ${color}`}>
         {s.smartBuyers} of {s.checkedBuyers} top buyers are experienced
       </p>
+      {trendRead && (
+        <p className="mt-1.5 text-sm font-medium leading-relaxed text-slate-200">{trendRead}</p>
+      )}
       <p className="mt-1 text-sm leading-relaxed text-muted">
         {s.smartBuyers > 0 ? (
           <>
@@ -633,6 +659,10 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
     score.people.medianHoldMinutes !== null &&
     score.people.medianHoldMinutes < 15 &&
     (score.people.sellersPct ?? 0) >= 30;
+  const muteNetFlowPill =
+    score.confidence === "low" &&
+    score.metrics.topFreshBuyerSharePct !== null &&
+    score.metrics.topFreshBuyerSharePct >= 35;
   const tension = flowTension(
     score.band,
     score.trend.direction,
@@ -701,7 +731,10 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
             <div className="mt-2 flex flex-wrap items-center gap-2.5">
               <BandBadge band={score.band} label={score.bandLabel ?? band.label} />
               {score.flowCapped && <FadingBadge label="Fading" />}
-              <NetFlowPill inflowSharePct={inflowSharePct} />
+              {flippingFast && score.people !== null && score.people.medianHoldMinutes !== null && (
+                <FlippingBadge label={`Flipping fast · ${formatHold(score.people.medianHoldMinutes)}`} />
+              )}
+              <NetFlowPill inflowSharePct={inflowSharePct} muted={muteNetFlowPill} />
               <TrendPill direction={score.trend.direction} delta={score.trend.delta} />
               <ConfidenceBadge confidence={score.confidence} />
             </div>
@@ -728,7 +761,7 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
               <span className="text-muted">Net inflow in this window: </span>
               <span
                 className={`font-semibold tabular-nums ${
-                  inflowSharePct !== null && Math.abs(inflowSharePct) < 5
+                  muteNetFlowPill || (inflowSharePct !== null && Math.abs(inflowSharePct) < 5)
                     ? "text-slate-300"
                     : score.metrics.netBuyVolumeUsd >= 0
                       ? "text-lime-400"

@@ -32,18 +32,36 @@ export function FadingBadge({ label }: { label: string }) {
   );
 }
 
-/** The net flow pill, shown in the hero badges so the money direction is visible at a glance — not buried in the small grey line. Red when sellers are winning (>=5%), green when buyers are (>=5%), grey when under 5% of turnover (basically neutral). */
-export function NetFlowPill({ inflowSharePct }: { inflowSharePct: number | null }) {
+/** Promoted hero pill when buyers are flipping quickly (short median hold + high seller share). */
+export function FlippingBadge({ label }: { label: string }) {
+  return (
+    <span className="inline-flex items-center gap-2 rounded-full border border-amberish/30 bg-amberish/10 px-3 py-1 text-xs font-semibold text-amberish">
+      <span className="h-1.5 w-1.5 rounded-full bg-amberish" />
+      {label}
+    </span>
+  );
+}
+
+/** The net flow pill, shown in the hero badges so the money direction is visible at a glance — not buried in the small grey line. Red when sellers are winning (>=5%), green when buyers are (>=5%), grey when under 5% of turnover or muted by low confidence + single-wallet dominance. */
+export function NetFlowPill({
+  inflowSharePct,
+  muted = false,
+}: {
+  inflowSharePct: number | null;
+  muted?: boolean;
+}) {
   if (inflowSharePct === null) return null;
   const pct = Math.abs(inflowSharePct);
   const selling = inflowSharePct <= -5;
   const buying = inflowSharePct >= 5;
   const Icon = selling ? TrendingDown : buying ? TrendingUp : Minus;
-  const tone = selling
-    ? "border-dangerish/30 bg-dangerish/10 text-dangerish"
-    : buying
-      ? "border-fresh/30 bg-fresh/10 text-fresh"
-      : "border-white/10 bg-white/5 text-slate-400";
+  const tone = muted
+    ? "border-white/10 bg-white/5 text-slate-400"
+    : selling
+      ? "border-dangerish/30 bg-dangerish/10 text-dangerish"
+      : buying
+        ? "border-fresh/30 bg-fresh/10 text-fresh"
+        : "border-white/10 bg-white/5 text-slate-400";
   const text = selling
     ? `↓ Net selling ${pct.toFixed(1)}%`
     : buying
@@ -54,7 +72,11 @@ export function NetFlowPill({ inflowSharePct }: { inflowSharePct: number | null 
   return (
     <span
       className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold tabular-nums ${tone}`}
-      title="Net inflow in this window — buy volume minus sell volume, as a share of turnover"
+      title={
+        muted
+          ? "Muted because confidence is low and one wallet dominates fresh buying"
+          : "Net inflow in this window — buy volume minus sell volume, as a share of turnover"
+      }
     >
       <Icon size={13} />
       {text}
