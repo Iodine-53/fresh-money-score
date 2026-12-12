@@ -102,7 +102,9 @@ function ScoreRing({
             <span className="text-[54px] font-semibold leading-none tabular-nums tracking-tight">
               {score ?? "–"}
             </span>
-            <span className="mt-1.5 text-[10px] uppercase tracking-[0.24em] text-muted">of 100</span>
+            <span className="mt-1.5 text-[10px] uppercase tracking-[0.24em] text-muted">
+              {score === null ? "too thin" : "of 100"}
+            </span>
           </>
         )}
       </div>
@@ -584,24 +586,43 @@ function SmartMoneyPanel({ data }: { data: ScoreResponse }) {
         } ${formatUsdCompact(Math.abs(othersNetUsd))} in the same window.`
       : null;
 
-  const tokenWeakening =
-    data.score.metrics.netBuyVolumeUsd < 0 ||
-    data.score.momentum?.label === "declining" ||
-    data.score.trend.direction === "down";
-  const tokenStrengthening =
-    data.score.metrics.netBuyVolumeUsd > 0 &&
-    (data.score.momentum?.label === "accelerating" || data.score.trend.direction === "up");
+  const isNetSelling = data.score.metrics.netBuyVolumeUsd < 0;
+  const isNetBuying = data.score.metrics.netBuyVolumeUsd > 0;
+  const freshVolDeclining =
+    data.score.momentum !== null &&
+    !data.score.momentum.thin &&
+    data.score.momentum.label === "declining";
+  const freshVolAccelerating =
+    data.score.momentum !== null &&
+    !data.score.momentum.thin &&
+    data.score.momentum.label === "accelerating";
+  const freshShareFading = data.score.trend.direction === "down";
+  const isLowOrThin =
+    data.score.confidence === "low" || (data.score.momentum?.thin ?? false);
+
   const trendRead =
     s.smartBuyers === 0
       ? null
       : s.smartNetUsd > 0
-        ? tokenWeakening
-          ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) against a fading/selling tape.`
-          : `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) in line with ${tokenStrengthening ? "rising demand" : "overall buying"}.`
+        ? isNetSelling && freshVolDeclining
+          ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) against net selling and fading fresh buying.`
+          : isNetSelling
+            ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) against overall net selling.`
+            : freshVolDeclining
+              ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) against fading fresh buying.`
+              : freshShareFading
+                ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) even as fresh buyer share slips.`
+                : isLowOrThin
+                  ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}), though the broader window read is thin.`
+                  : freshVolAccelerating && isNetBuying
+                    ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) alongside accelerating fresh demand.`
+                    : isNetBuying
+                      ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) alongside overall net buying.`
+                      : `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) in a neutral broader flow.`
         : s.smartNetUsd < 0
-          ? tokenStrengthening || data.score.metrics.netBuyVolumeUsd > 0
-            ? `Experienced wallets are net selling (−${formatUsdCompact(Math.abs(s.smartNetUsd))}) into broader buying.`
-            : `Experienced wallets are net selling (−${formatUsdCompact(Math.abs(s.smartNetUsd))}) alongside the broader selloff.`
+          ? isNetBuying
+            ? `Experienced wallets are net selling (−${formatUsdCompact(Math.abs(s.smartNetUsd))}) into overall net buying.`
+            : `Experienced wallets are net selling (−${formatUsdCompact(Math.abs(s.smartNetUsd))}) alongside overall net selling.`
           : "Experienced wallets are flat (net $0) relative to the token's trend.";
 
   return (

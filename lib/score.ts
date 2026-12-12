@@ -250,6 +250,7 @@ export interface PeopleCheck {
 }
 
 export const FLOW_CAP_SCORE = 49;
+const MAX_SCORE_RANGE_WIDTH = 25;
 const MIN_TRADES_FOR_SCORE = 30;
 const MIN_TRADE_SIZE_USD = 100;
 
@@ -989,6 +990,16 @@ export function buildScore(input: {
     scoreRange = [Math.round(lo), Math.round(hi)];
   }
 
+  let rangeTooWide = false;
+  let withheldRange: [number, number] | null = null;
+  if (scoreRange !== null && scoreRange[1] - scoreRange[0] >= MAX_SCORE_RANGE_WIDTH) {
+    rangeTooWide = true;
+    withheldRange = scoreRange;
+    score = null;
+    scoreRange = null;
+    flowCapped = false;
+  }
+
   const baseConfidence: Confidence =
     stats.trades >= 100 && stats.uniqueBuyers >= 30 && growth.pct !== null
       ? "high"
@@ -1002,6 +1013,7 @@ export function buildScore(input: {
     confidenceIdx = Math.max(0, confidenceIdx - 1);
   if (windowHours < 1) confidenceIdx = Math.max(0, confidenceIdx - 1);
   if (momentum !== null && momentum.thin) confidenceIdx = Math.max(0, confidenceIdx - 1);
+  if (rangeTooWide) confidenceIdx = 0;
   // Prevent a "High confidence" badge when fresh share is low (<25%) and
   // fresh volume momentum is actively declining or the flow cap fired.
   const lowFreshFading =
@@ -1019,6 +1031,10 @@ export function buildScore(input: {
     story = `No ${input.symbol} trades above $${MIN_TRADE_SIZE_USD} have been recorded in CoinGecko's recent window, so there is no fresh activity to score yet.`;
   } else if (!hasEnoughTrades) {
     story = `Only ${stats.trades} ${input.symbol} trades above $${MIN_TRADE_SIZE_USD} landed in the last ${formatWindow(windowHours)}, which is too thin to score honestly — the picture here leans on holder data alone.`;
+  } else if (rangeTooWide && withheldRange !== null) {
+    story =
+      `${input.symbol} turned over ${formatUsdCompact(stats.totalVolumeUsd)} across ${stats.trades} trades over the last ${formatWindow(windowHours)}, ` +
+      `but the uncertainty range (${withheldRange[0]}–${withheldRange[1]}) is too wide to call honestly — too thin to score.`;
   } else {
     story =
       `${input.symbol} turned over ${formatUsdCompact(stats.totalVolumeUsd)} in trades over the last ${formatWindow(windowHours)}, ` +
@@ -1031,8 +1047,9 @@ export function buildScore(input: {
   }
 
   const band = bandFor(score, stats.recycledPct, newMoneyPct);
-  const bandLabel =
-    band === "recycled" && score !== null && score >= 40
+  const bandLabel = rangeTooWide
+    ? "Too thin to score"
+    : band === "recycled" && score !== null && score >= 40
       ? "Heavy round-trip"
       : BAND_COPY[band].label;
 
