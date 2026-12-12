@@ -228,21 +228,34 @@ function DashboardInner({
                   Time window
                 </span>
                 <div className="flex rounded-xl border border-ink-700 bg-ink-850 p-1">
-                  {RANGE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      onClick={() => changeRange(opt.key)}
-                      disabled={loading}
-                      className={
-                        range === opt.key
-                          ? "rounded-lg bg-fresh px-3 py-1.5 text-xs font-semibold text-black"
-                          : "rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-300 hover:text-white disabled:opacity-60"
-                      }
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                  {RANGE_OPTIONS.map((opt) => {
+                    const isActive = range === opt.key;
+                    const isPartial =
+                      isActive &&
+                      data.score.requestedHours !== null &&
+                      data.score.metrics.trades > 0 &&
+                      data.score.metrics.windowHours < data.score.requestedHours * 0.9;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => changeRange(opt.key)}
+                        disabled={loading}
+                        className={
+                          isActive
+                            ? "inline-flex items-center gap-1.5 rounded-lg bg-fresh px-3 py-1.5 text-xs font-semibold text-black"
+                            : "rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-300 hover:text-white disabled:opacity-60"
+                        }
+                      >
+                        {opt.label}
+                        {isPartial && (
+                          <span className="rounded bg-black/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-black/80">
+                            partial
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
                 <span className="text-xs text-muted">
                   Live reads the 300 most recent trades. A range reads that window instead.

@@ -415,12 +415,12 @@ export function flowTension(
 ): string | null {
   const fading = trendDirection === "down" || momentumLabel === "declining";
   const rising = trendDirection === "up" || momentumLabel === "accelerating";
-  if (inflowSharePct !== null && inflowSharePct > 2 && momentumLabel === "declining") {
+  if (inflowSharePct !== null && inflowSharePct >= 5 && momentumLabel === "declining") {
     return flippingFast
       ? "Money is still net entering, but new wallets are drying up and holders are flipping fast."
       : "Money is still net entering, but new wallets are drying up.";
   }
-  if (inflowSharePct !== null && inflowSharePct < -2 && momentumLabel === "accelerating") {
+  if (inflowSharePct !== null && inflowSharePct <= -5 && momentumLabel === "accelerating") {
     return "Sellers still outweigh buyers overall, but new wallets are starting to step in.";
   }
   if (band === "strong" && fading && !rising)

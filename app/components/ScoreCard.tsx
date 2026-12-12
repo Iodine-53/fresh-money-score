@@ -412,7 +412,7 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
 
         <div>
           <p className="text-sm font-semibold uppercase tracking-wide text-slate-300">
-            {p.genesisWindowMinutes === 60 ? "Genesis buyers" : "Early-window buyers"}
+            {p.genesisIsLaunchHour ? "Genesis buyers" : "Early-window buyers"}
           </p>
           {p.genesisBuyers === 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-slate-300">
@@ -433,11 +433,9 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
                 {p.genesisStillHoldingPct !== null
                   ? `${formatSharePct(p.genesisStillHoldingPct)} still holding · ${formatUsdCompact(p.genesisBuyVolumeUsd)} bought in that ${p.genesisWindowMinutes === 60 ? "hour" : "span"}. `
                   : ""}
-                {p.genesisWindowMinutes === 60
-                  ? p.genesisIsLaunchHour
-                    ? "Launch hour."
-                    : "First hour in view."
-                  : `First ${p.genesisWindowMinutes} min in view.`}
+                {p.genesisIsLaunchHour
+                  ? "Launch hour."
+                  : `First ${p.genesisWindowMinutes === 60 ? "hour" : `${p.genesisWindowMinutes} min`} of this ${formatWindow(data.score.metrics.windowHours)} view.`}
               </p>
             </>
           )}
@@ -730,7 +728,11 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
               <span className="text-muted">Net inflow in this window: </span>
               <span
                 className={`font-semibold tabular-nums ${
-                  score.metrics.netBuyVolumeUsd >= 0 ? "text-lime-400" : "text-red-400"
+                  inflowSharePct !== null && Math.abs(inflowSharePct) < 5
+                    ? "text-slate-300"
+                    : score.metrics.netBuyVolumeUsd >= 0
+                      ? "text-lime-400"
+                      : "text-red-400"
                 }`}
               >
                 {score.metrics.netBuyVolumeUsd >= 0 ? "+" : "−"}
@@ -741,7 +743,7 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
                 — buy volume minus sell volume
                 {inflowSharePct !== null
                   ? `, ${Math.abs(inflowSharePct).toFixed(1)}% of turnover${
-                      Math.abs(inflowSharePct) <= 2 ? ", basically neutral" : ""
+                      Math.abs(inflowSharePct) < 5 ? ", basically neutral" : ""
                     }.`
                   : ". Positive means more money entered than left."}
               </span>
