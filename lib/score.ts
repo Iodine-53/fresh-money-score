@@ -166,9 +166,13 @@ export interface Momentum {
   bucketsUsd: number[];
   /** Distinct first-time wallets that bought in each slice, oldest first. */
   bucketsBuyers: number[];
-  /** % change in fresh buy volume across the window, from the fitted trend line (see analyzeMomentum). Null when the line starts at or below zero ("From zero"). */
+  /** % change in fresh buy volume across the window, from the Theil-Sen median trend line (see analyzeMomentum). Null when the line starts at or below zero ("From zero"). */
   changePct: number | null;
   label: MomentumLabel;
+  /** Distinct first-time wallets that bought anywhere in the window. */
+  freshBuyers: number;
+  /** True when fewer than 10 distinct fresh buyers bought in the whole window — the % then rests on a handful of wallets, and the card says so. */
+  thin: boolean;
 }
 
 /**
@@ -352,11 +356,14 @@ function growthPhrase(growth: number | null): string {
 }
 
 function trendCopy(delta: number, direction: Direction, newMoneyPct: number): string {
-  if (direction === "up") return `Fresh buying is rising — ${Math.abs(delta).toFixed(1)} pts more than the earlier half of the window`;
-  if (direction === "down") return `Fresh buying is fading — ${Math.abs(delta).toFixed(1)} pts less than the earlier half of the window`;
+  // The trend is the fresh SHARE (percentage points of buy volume that is
+  // fresh), not the fresh volume — the label names it, so it cannot be
+  // confused with the momentum card's volume read.
+  if (direction === "up") return `Fresh share is rising — ${Math.abs(delta).toFixed(1)} pts more than the earlier half of the window`;
+  if (direction === "down") return `Fresh share is fading — ${Math.abs(delta).toFixed(1)} pts less than the earlier half of the window`;
   return newMoneyPct > 0
-    ? "Steady — the mix of fresh and recycled buying is not shifting"
-    : "Steady, but with no fresh buying to speak of";
+    ? "Fresh share is steady — the mix of fresh and recycled buying is not shifting"
+    : "Fresh share is steady, but with no fresh buying to speak of";
 }
 
 /**
@@ -580,6 +587,7 @@ export function analyzeMomentum(
   if (!(span > 0)) return null;
   const bucketsUsd = [0, 0, 0, 0];
   const bucketsWallets: Set<string>[] = [new Set(), new Set(), new Set(), new Set()];
+  const allFreshBuyers = new Set<string>();
   for (const t of sorted) {
     const i = Math.min(3, Math.floor((t.ts - start) / span));
     if (t.kind !== "buy" || !t.wallet) continue;
@@ -589,34 +597,50 @@ export function analyzeMomentum(
     // count only counts confirmed first-time wallets, so it never overstates.
     if (status === true || (status === null && !sellers.has(t.wallet))) {
       bucketsUsd[i] += t.volumeUsd;
-      if (status === true) bucketsWallets[i].add(t.wallet);
+      if (status === true) {
+        bucketsWallets[i].add(t.wallet);
+        allFreshBuyers.add(t.wallet);
+      }
     }
   }
   const totalFresh = bucketsUsd.reduce((a, b) => a + b, 0);
   if (totalFresh <= 0) return null;
-  // Trend line across all four slices (least-squares slope), not first vs
-  // last: a single endpoint — a mid-window spike or a quiet first hour —
-  // must not set the badge on its own. The headline is the fitted line's
+  // Theil-Sen trend across all four slices (the median of the pairwise
+  // slopes), not first vs last and not least squares: a single big
+  // first-time buy in one slice must not set the badge on its own, and a
+  // least-squares line on 4 points is swung by exactly that outlier — one
+  // $7.5K first slice against $640/$724 slices reads -88% by least squares
+  // and about -66% by the median slope. The headline is the fitted line's
   // change from the first slice to the last, as a % of the fitted first
-  // value. When the fitted line starts at or below zero and ends above it,
-  // that is accelerating "From zero" (no % can be computed from nothing).
-  // A single number still cannot capture a spike-then-fall shape — the bars
-  // are the real read, the % is only the overall direction.
-  const yMean = totalFresh / 4;
-  let cross = 0;
-  for (let i = 0; i < 4; i++) cross += (i - 1.5) * (bucketsUsd[i] - yMean);
-  const slope = cross / 5; // Σ(x−x̄)² = 5 for x = 0..3
-  const intercept = yMean - slope * 1.5;
+  // value. When the fitted line starts at or below 10% of the mean and ends
+  // above it, that is accelerating "From zero" (no % can be computed from
+  // nothing — the % would be four figures). A single number still cannot
+  // capture a spike-then-fall shape — the bars are the real read, the % is
+  // only the overall direction.
+  const slopes: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    for (let j = i + 1; j < 4; j++) {
+      slopes.push((bucketsUsd[j] - bucketsUsd[i]) / (j - i));
+    }
+  }
+  const slope = median(slopes);
+  if (slope === null) return null;
+  const intercept = median(bucketsUsd.map((y, i) => y - slope * i));
+  if (intercept === null) return null;
   const fittedFirst = intercept;
   const fittedLast = intercept + 3 * slope;
   // ±20% is the heuristic band: inside it the flow is steady, outside it the
-  // direction is clear. A fitted first value at or below 1% of the mean is
+  // direction is clear. A fitted first value at or below 10% of the mean is
   // "from zero" in practice — the line starts at a rounding artifact, not a
   // real base — so it reads as accelerating with no % rather than a
   // five-figure percentage.
+  const yMean = totalFresh / 4;
+  // A fitted line can extrapolate below zero on a steep drop, which would
+  // read as a volume fall of more than 100% — impossible for a volume, so
+  // the % is clamped at -100.
   const changePct =
-    fittedFirst > yMean * 0.01
-      ? Math.round(((fittedLast - fittedFirst) / fittedFirst) * 100) || 0
+    fittedFirst > yMean * 0.1
+      ? Math.max(-100, Math.round(((fittedLast - fittedFirst) / fittedFirst) * 100) || 0)
       : fittedLast > 0
         ? null
         : 0;
@@ -628,11 +652,17 @@ export function analyzeMomentum(
         : changePct <= -20
           ? "declining"
           : "steady";
+  const totalFreshBuyers = allFreshBuyers.size;
   return {
     bucketsUsd,
     bucketsBuyers: bucketsWallets.map((s) => s.size),
     changePct,
     label,
+    freshBuyers: totalFreshBuyers,
+    // Thin when fewer than 10 distinct fresh buyers bought in the whole
+    // window: the % then rests on a handful of wallets, and one wallet can
+    // move the bars. The card says so instead of letting the % stand alone.
+    thin: totalFreshBuyers < 10,
   };
 }
 
@@ -719,7 +749,10 @@ export function buildScore(input: {
         : 0;
 
   // Earlier vs recent halves of the same window → the ↑/↓ trend, on the
-  // first-time share of buying (same definition as the score itself).
+  // first-time share of buying (same definition as the score itself). Pure
+  // fresh share, recent half minus earlier half — not blended with the
+  // recycled share, which is a share of total volume on a different base
+  // and would make the "Fresh share" label dishonest.
   let direction: Direction = "flat";
   let delta = 0;
   if (trades.length >= 10) {
@@ -727,10 +760,7 @@ export function buildScore(input: {
     const earlierFT = firstTimeShare(trades.slice(0, mid), input.firstTime, sellers);
     const recentFT = firstTimeShare(trades.slice(mid), input.firstTime, sellers);
     if (earlierFT !== null && recentFT !== null) {
-      const earlier = analyzeWindow(trades.slice(0, mid));
-      const recent = analyzeWindow(trades.slice(mid));
-      delta =
-        (recentFT - earlierFT) * 0.6 + (earlier.recycledPct - recent.recycledPct) * 0.4;
+      delta = recentFT - earlierFT;
       if (delta >= 5) direction = "up";
       else if (delta <= -5) direction = "down";
     }
@@ -782,7 +812,7 @@ export function buildScore(input: {
   // Confidence is driven by sample size AND breadth: a window of 300 trades
   // from 5 wallets is less trustworthy than the same trades from 50 wallets.
   // Holder history is the third leg — without it the growth leg is a guess.
-  // Then two honesty drops, one level each: an incomplete 29-day history
+  // Then three honesty drops, one level each: an incomplete 29-day history
   // check (part of the new-money read is a fallback guess), and a window that
   // covers less than half of what was asked for (a busy token's "24h" can be
   // its last 1.35h). The badge must never say High while the fine print says
@@ -798,6 +828,11 @@ export function buildScore(input: {
   if (historyDegraded) confidenceIdx = Math.max(0, confidenceIdx - 1);
   if (windowCoverage !== null && windowCoverage < 0.5)
     confidenceIdx = Math.max(0, confidenceIdx - 1);
+  // A sub-hour window is one market regime: the score reads the moment, not
+  // the token. Live (300 trades) and the 30m range almost always span under
+  // an hour on a hot token, so they top out at medium; a quiet token whose
+  // Live window spans hours is unaffected.
+  if (windowHours < 1) confidenceIdx = Math.max(0, confidenceIdx - 1);
   const confidence = CONFIDENCE_ORDER[confidenceIdx];
 
   let story: string;

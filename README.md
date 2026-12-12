@@ -28,9 +28,12 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   **underwater** (and the break-even wall they need to sell without a loss), the **median hold**
   between buying and selling, and what the **first-hour (genesis) buyers** did — still holding or
   already out.
-- **Fresh Money Momentum** — whether the fresh buying is accelerating or drying up: the window
-  split into 4 equal slices, fresh buy volume per slice, and the % change of the fitted trend
-  line across all four slices, with an Accelerating / Steady / Declining badge.
+- **Fresh Volume Momentum** — whether the fresh buying is accelerating or drying up: the window
+  split into 4 equal slices, fresh buy volume per slice, and the % change of the Theil-Sen
+  median trend across all four slices, with an Accelerating / Steady / Declining badge; the
+  card flags the read as thin when fewer than 10 fresh buyers bought in the whole window.
+  The momentum is fresh volume in dollars; the score's trend pill is the fresh share, so the
+  two cannot be confused.
 - **Net inflow** — buy volume minus sell volume in the window, shown on the card with its share
   of turnover: under 2% of turnover it reads "basically neutral", because a few thousand dollars
   on hundreds of thousands of turnover is noise, not a signal.
@@ -45,9 +48,9 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   before the window (at least 3 counts as experienced), and their net buying is shown — with the
   other wallets' net stated when the two point opposite ways.
 - **Confidence badge** — high / medium / low, shown on the card next to the band, driven by trade
-  count, buyer count, holder history, history completeness, and window coverage; it drops a
-  level when the 29-day history check was incomplete or the window covers less than half of the
-  range selected.
+  count, buyer count, holder history, history completeness, window coverage, and window span; it drops a
+  level when the 29-day history check was incomplete, the window covers less than half of the
+  range selected, or the window spans under an hour.
 - **Liquidity and slippage** — total reserves across the token's pools, and the estimated price
   impact of a $1,000 sell, so a buyer can see whether they can realistically exit.
 - **My Bag** — connect a wallet (Phantom / Solflare) or paste any Solana address (there is a
@@ -147,12 +150,14 @@ All inputs are wallet-level and come from CoinGecko. Nothing is simulated.
 6. **Trend (↑/→/↓)** — the same new-money / recycled math on the **recent half** of the window vs
    the **earlier half**; a ≥5-point swing sets the arrow.
 7. **Confidence** — `high` with ≥100 trades from ≥30 buyers and holder history, `medium` with
-   ≥30 trades from ≥10 buyers, otherwise `low`. Then two honesty drops, one level each: an
-   incomplete 29-day history check, and a window covering less than half of what was asked for
-   (a busy token's "24h" can be its last 1.35h). Below 30 trades the score is withheld (`null`)
+   ≥30 trades from ≥10 buyers, otherwise `low`. Then three honesty drops, one level each: an
+   incomplete 29-day history check, a window covering less than half of what was asked for
+   (a busy token's "24h" can be its last 1.35h), and a window spanning under an hour (one market
+   regime — Live and the 30m range on a hot token top out at medium; a quiet token whose Live
+   window spans hours is unaffected). Below 30 trades the score is withheld (`null`)
    rather than guessed, and the story says so. The card shows the confidence as a badge next to
    the band, with the reason (trade count, buyer count, holder history, history completeness,
-   window coverage) in the breakdown. A window of many trades from a handful of wallets is less
+   window coverage, window span) in the breakdown. A window of many trades from a handful of wallets is less
    trustworthy than the same trades from many wallets, which is why buyer count is part of the
    rule.
 8. **Score range** — when a score exists it carries an interval, not just a point. The half-width
@@ -210,19 +215,25 @@ not measured over identical spans. The 45/30/25 weights and the 60% /
 yet, so the score is a principled heuristic, not a validated predictor. This is a heuristic signal
 for consumers, **not financial advice**.
 
-## Fresh Money Momentum
+## Fresh Volume Momentum
 
 The score is a snapshot; momentum says whether the fresh buying behind it is accelerating or
 drying up. The window is split into 4 equal time slices and fresh buy volume (same first-time
-definition as the score) is read per slice. The headline is the % change of the fitted trend
-line across all four slices (least-squares slope): the line's value at the last slice minus
-its value at the first, as a % of the fitted first value. **≥ +20% is Accelerating, ≤ −20% is
-Declining, anything between is Steady**. A fitted line that starts at or below zero and ends
-above it reads as Accelerating ("From zero" — no % can be computed from nothing). Using all
-four slices means one endpoint — a mid-window spike or a quiet first hour — cannot set the
-badge on its own. A single number still cannot capture a spike-then-fall shape, so the card
-shows the four slices as bars plus the count of new buyers in the latest slice: the bars are
-the real read, the % is only the overall direction.
+definition as the score) is read per slice. The headline is the % change of the **Theil-Sen
+median trend** across all four slices: the median of the six pairwise slopes, with the fitted
+line's value at the last slice minus its value at the first, as a % of the fitted first value.
+The median slope is used deliberately — a least-squares line on 4 points is swung by one
+outlier slice (one $7.5K first slice against $640/$724 slices reads −88% by least squares and
+about −66% by the median slope). **≥ +20% is Accelerating, ≤ −20% is Declining, anything between
+is Steady**. A fitted line that starts at or below 10% of the mean and ends above it reads as
+Accelerating ("From zero" — no % can be computed from nothing). Using all four slices means one
+endpoint — a mid-window spike or a quiet first hour — cannot set the badge on its own. A single
+number still cannot capture a spike-then-fall shape, so the card shows the four slices as bars
+plus the count of new buyers in the latest slice: the bars are the real read, the % is only the
+overall direction. When fewer than 10 distinct fresh buyers bought in the whole window the card
+says the read is thin, because one wallet can move the bars. The momentum is fresh **volume** in
+dollars; the score's trend pill is the fresh **share** (percentage points) — the two are named
+differently on the card so they cannot be confused: the share can hold while the dollars fall.
 
 It needs the score's 30-trade floor — on a thin window the
 shape is noise, so the panel simply does not render. It does not change the score; it is a

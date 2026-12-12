@@ -275,6 +275,7 @@ function WhyPanel({ data }: { data: ScoreResponse }) {
             data.score.metrics.windowHours < data.score.requestedHours * 0.9
               ? `, covers ${formatWindow(data.score.metrics.windowHours)} of ${formatWindow(data.score.requestedHours)} selected`
               : ""}
+            {data.score.metrics.windowHours < 1 ? ", window under an hour" : ""}
             .
             On thin data (medium or low confidence) the ring shows a likely range instead of one number — the
             range widens as the trade count falls, and stretches down to the pessimistic score when
@@ -367,6 +368,13 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
                       : "."}
                   </>
                 )}
+                {p.holdersCount < 20 && (
+                  <>
+                    {" "}
+                    Only {p.holdersCount} holder{p.holdersCount === 1 ? "" : "s"} priced in this
+                    window — a small sample, so this % is noisy.
+                  </>
+                )}
               </p>
             </>
           )}
@@ -451,7 +459,7 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
     <div className="mt-7 border-t border-white/8 pt-5">
       <p className="flex items-center gap-2 text-base font-bold text-slate-100">
         <TrendingUp size={17} className="text-muted" />
-        Fresh Money Momentum
+        Fresh Volume Momentum
       </p>
       <div className="mt-3 flex flex-wrap items-baseline gap-3">
         <p className={`text-2xl font-bold leading-tight ${copy.color}`}>
@@ -464,9 +472,17 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
         </span>
       </div>
       <p className="mt-1 text-sm leading-relaxed text-muted">
-        Change in fresh buying across the window, from the fitted trend line through all four
-        slices.{" "}
+        Change in fresh-buy volume across the window, from the median trend through all four
+        slices. The score&apos;s trend is the fresh share of volume; this is the fresh volume in
+        dollars — the share can hold while the dollars fall.{" "}
         {lastBuyers} new buyer{lastBuyers === 1 ? "" : "s"} in the latest slice.
+        {m.thin && (
+          <>
+            {" "}
+            Thin read — only {m.freshBuyers} fresh buyer
+            {m.freshBuyers === 1 ? "" : "s"} in this window, so one wallet can move the bars.
+          </>
+        )}
       </p>
       <div className="mt-4 flex h-28 items-end gap-2">
         {m.bucketsUsd.map((v, i) => (

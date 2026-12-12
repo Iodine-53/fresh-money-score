@@ -27,11 +27,11 @@ export function TrendPill({ direction, delta }: { direction: Direction; delta: n
   const down = direction === "down";
   const Icon = up ? TrendingUp : down ? TrendingDown : Minus;
   const tone = up ? "text-fresh" : down ? "text-dangerish" : "text-slate-400";
-  const text = up ? `↑ ${delta.toFixed(1)}` : down ? `↓ ${Math.abs(delta).toFixed(1)}` : "→ flat";
+  const text = up ? `↑ share ${delta.toFixed(1)}` : down ? `↓ share ${Math.abs(delta).toFixed(1)}` : "→ share flat";
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-xs font-semibold tabular-nums ${tone}`}
-      title="Trend compares the recent half of the trade window with the earlier half"
+      title="Fresh share trend — the fresh share of buy volume in the recent half of the window vs the earlier half (not the fresh volume; that is the momentum card)"
     >
       <Icon size={13} strokeWidth={2.4} />
       {text}
@@ -89,3 +89,4 @@ export function Spinner({ size = 16 }: { size?: number }) {
     />
   );
 }
+
