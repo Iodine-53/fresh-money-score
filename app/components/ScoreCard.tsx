@@ -779,6 +779,16 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
               <ConfidenceBadge confidence={score.confidence} />
             </div>
 
+            {score.score === null &&
+              score.scoreRange !== null &&
+              score.metrics.firstTimeBuyers < 8 && (
+                <p className="mt-3 text-xs font-semibold leading-relaxed text-amber-400">
+                  Almost no new wallets ({score.metrics.firstTimeBuyers} fresh buyer
+                  {score.metrics.firstTimeBuyers === 1 ? "" : "s"} of{" "}
+                  {score.metrics.uniqueBuyers}).
+                </p>
+              )}
+
             <p className="mt-4 text-[15px] leading-relaxed text-slate-200">{score.story}</p>
             {score.flowCapped ? (
               <p className="mt-2 text-xs font-semibold leading-relaxed text-amber-400">

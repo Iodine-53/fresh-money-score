@@ -67,7 +67,7 @@ export interface ScoreResult {
   components: { freshMoney: number | null; cleanliness: number | null; holderGrowth: number | null };
   people: PeopleCheck | null;
   momentum: Momentum | null;
-  /** Honest interval around the score (see buildScore). Null when the score is withheld. */
+  /** Honest interval around the score (see buildScore). When the point score is withheld but the whole range sits in one band, the range is the headline and score is null. Null when the read is too thin to call. */
   scoreRange: [number, number] | null;
   /** True when the score was capped by the flow guardrail (see buildScore): net outflow AND declining momentum. */
   flowCapped: boolean;
@@ -1066,6 +1066,10 @@ export function buildScore(input: {
 
   let rangeTooWide = false;
   let withheldRange: [number, number] | null = null;
+  // Set when the point score is withheld but the whole uncertainty range
+  // sits inside one band: the verdict is unambiguous, so the card shows the
+  // range and that band instead of blanking (see the withholding test).
+  let rangeOnlyBand: Band | null = null;
 
   if (hasEnoughTrades) {
     let raw = 0.45 * fresh + 0.3 * clean + 0.25 * growthScore;
@@ -1083,12 +1087,28 @@ export function buildScore(input: {
       (rawWidth >= LOW_CONF_MAX_RANGE_WIDTH || firstTimeBuyers < 8);
 
     if (rawWidth >= MAX_SCORE_RANGE_WIDTH || lowConfTooThin) {
-      rangeTooWide = true;
-      withheldRange = rawRange;
-      score = null;
-      scoreRange = null;
-      flowCapped = false;
-      confidenceIdx = 0;
+      // Withhold on ambiguity, not on a fresh-buyer count. On an established
+      // token "almost nobody is new" is the answer, not missing data: if the
+      // entire range falls inside one band (and the window clears a hard
+      // minimum of trades and buyers), show the range and that band with the
+      // Low confidence badge. Only a range that straddles bands — or a window
+      // below the hard minimum — stays "Too thin to score".
+      const loBand = bandFor(rawRange[0], stats.recycledPct, newMoneyPct, blockStrong);
+      const hiBand = bandFor(rawRange[1], stats.recycledPct, newMoneyPct, blockStrong);
+      if (loBand === hiBand && stats.trades >= 50 && stats.uniqueBuyers >= 10) {
+        rangeOnlyBand = loBand;
+        score = null;
+        scoreRange = rawRange;
+        flowCapped = false;
+        confidenceIdx = 0;
+      } else {
+        rangeTooWide = true;
+        withheldRange = rawRange;
+        score = null;
+        scoreRange = null;
+        flowCapped = false;
+        confidenceIdx = 0;
+      }
     } else if (!flowCapped && blockStrong && score > THIN_CAP_SCORE) {
       score = THIN_CAP_SCORE;
       thinCapped = true;
@@ -1154,10 +1174,13 @@ export function buildScore(input: {
     }
   }
 
-  const band = bandFor(score, stats.recycledPct, newMoneyPct, blockStrong);
+  const band =
+    rangeOnlyBand ?? bandFor(score, stats.recycledPct, newMoneyPct, blockStrong);
   const bandLabel = rangeTooWide
     ? "Too thin to score"
-    : band === "recycled" && score !== null && score >= 40
+    : rangeOnlyBand !== null
+      ? BAND_COPY[rangeOnlyBand].label
+      : band === "recycled" && score !== null && score >= 40
       ? "Heavy round-trip"
       : band === "mixed" && singleWalletDriven
         ? "Single-wallet driven"
