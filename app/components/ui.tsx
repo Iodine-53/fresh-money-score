@@ -137,7 +137,7 @@ export function MetricBar({
           style={{ width: `${pct}%`, backgroundColor: color }}
         />
       </div>
-      <p className="mt-1.5 text-xs leading-relaxed text-muted">{hint}</p>
+      <p className="mt-2 text-xs leading-relaxed text-slate-400">{hint}</p>
     </div>
   );
 }

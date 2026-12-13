@@ -42,22 +42,22 @@ export function BreakEvenWallBar({
   if (lowCoverage || noUnderwater) {
     const isProfitState = !lowCoverage && underwaterHoldersPct === 0;
     return (
-      <div className="mt-3 rounded-2xl border border-white/10 bg-[#0d1117] px-3.5 py-2.5">
+      <div className="mt-4 rounded-2xl border border-white/10 bg-[#0d1117] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] font-medium text-slate-300">
+          <span className="text-sm font-medium text-slate-200">
             No resistance wall detected
           </span>
           <span
-            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+            className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
               isProfitState
                 ? "border-emerald-400/30 bg-emerald-400/10 text-emerald-300"
-                : "border-white/10 bg-[#161b22] text-slate-400"
+                : "border-white/10 bg-[#161b22] text-slate-300"
             }`}
           >
             {isProfitState ? "Holders in profit" : "Thin volume read"}
           </span>
         </div>
-        <p className="mt-1 text-[11px] leading-relaxed text-muted">
+        <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
           {isProfitState
             ? "All priced net buyers in this window are above break-even."
             : "Under half of window buy volume is covered, so overhead wall mapping is muted."}
@@ -106,13 +106,13 @@ export function BreakEvenWallBar({
   const deltaFormatted = `${deltaPct >= 0 ? "+" : "−"}${Math.abs(deltaPct).toFixed(1)}%`;
 
   return (
-    <div className="mt-3 rounded-2xl border border-white/10 bg-[#0d1117] p-3.5">
+    <div className="mt-4 rounded-2xl border border-white/10 bg-[#0d1117] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted">
+        <span className="text-xs font-semibold uppercase tracking-wide text-slate-300">
           Price vs. Break-Even
         </span>
         <span
-          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
             isResistance
               ? "border-red-400/30 bg-red-400/10 text-red-300"
               : "border-emerald-400/30 bg-emerald-400/10 text-emerald-300"
@@ -123,9 +123,9 @@ export function BreakEvenWallBar({
       </div>
 
       {/* Top marker label: Current Price */}
-      <div className="relative mt-3 h-4">
+      <div className="relative mt-3 h-5">
         <span
-          className="absolute top-0 whitespace-nowrap font-mono text-[10px] font-semibold tabular-nums text-white"
+          className="absolute top-0 whitespace-nowrap font-mono text-xs font-semibold tabular-nums text-white"
           style={edgeAwareStyle(currentPct)}
         >
           Now {formatPrice(current)}
@@ -164,9 +164,9 @@ export function BreakEvenWallBar({
       </div>
 
       {/* Bottom marker label: Break-Even Wall */}
-      <div className="relative mt-0.5 h-4">
+      <div className="relative mt-0.5 h-5">
         <span
-          className={`absolute top-0 whitespace-nowrap font-mono text-[10px] font-semibold tabular-nums ${
+          className={`absolute top-0 whitespace-nowrap font-mono text-xs font-semibold tabular-nums ${
             isResistance ? "text-amber-300" : "text-emerald-300"
           }`}
           style={edgeAwareStyle(wallPct)}
@@ -176,7 +176,7 @@ export function BreakEvenWallBar({
       </div>
 
       {/* Window price bounds footer */}
-      <div className="mt-2 flex items-center justify-between border-t border-white/6 pt-1.5 font-mono text-[10px] tabular-nums text-muted">
+      <div className="mt-2 flex items-center justify-between font-mono text-xs tabular-nums text-slate-400">
         <span>Low {formatPrice(rawMin)}</span>
         <span>High {formatPrice(rawMax)}</span>
       </div>
