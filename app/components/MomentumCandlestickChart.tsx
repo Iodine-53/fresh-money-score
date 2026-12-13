@@ -677,10 +677,10 @@ export function MomentumCandlestickChart({ chart }: { chart: MomentumChartData }
         {offScaleCount > 0 && (
           <span
             className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300"
-            title="Buys executed outside the primary pool candle range are pinned at the top/bottom edge with dashed rings so candles stay readable"
+            title="Buys executed outside the primary pool candle range are pinned at the top/bottom edge with dashed halo rings so candles stay readable"
           >
             <span className="h-2.5 w-2.5 rounded-full border border-dashed border-slate-300" />
-            {offScaleCount} off-scale
+            Halo: {offScaleCount} off-scale
           </span>
         )}
 
@@ -696,6 +696,11 @@ export function MomentumCandlestickChart({ chart }: { chart: MomentumChartData }
       <div className="space-y-1 text-xs leading-relaxed text-slate-400">
         <p>Top 20 buyers by volume are classified. Others are grey.</p>
         <p>Dots can change color as wallets sell.</p>
+        {offScaleCount > 0 && (
+          <p>
+            Dashed halo = buy executed outside the candle price range (pinned to the chart edge).
+          </p>
+        )}
       </div>
     </div>
   );

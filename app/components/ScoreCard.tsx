@@ -79,14 +79,16 @@ function ScoreRing({
   band,
   range,
   neutral = false,
+  muted = false,
 }: {
   score: number | null;
   band: Band;
   range: [number, number] | null;
   neutral?: boolean;
+  muted?: boolean;
 }) {
-  const size = 184;
-  const stroke = 11;
+  const size = muted ? 132 : 184;
+  const stroke = muted ? 8 : 11;
   const radius = (size - stroke) / 2;
   const circumference = 2 * Math.PI * radius;
   const progressValue = range !== null ? (range[0] + range[1]) / 2 : score;
@@ -109,7 +111,7 @@ function ScoreRing({
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke={neutral ? BAND_STYLE.unknown.arc : BAND_STYLE[band].arc}
+          stroke={neutral || muted ? BAND_STYLE.unknown.arc : BAND_STYLE[band].arc}
           strokeWidth={stroke}
           strokeLinecap="round"
           strokeDasharray={circumference}
@@ -120,7 +122,11 @@ function ScoreRing({
       <div className="absolute inset-0 grid place-content-center text-center">
         {range !== null ? (
           <>
-            <span className="text-2xl font-semibold leading-none tabular-nums tracking-tight">
+            <span
+              className={`${
+                muted ? "text-sm text-slate-300" : "text-2xl text-white"
+              } font-semibold leading-none tabular-nums tracking-tight`}
+            >
               {range[0]}–{range[1]}
             </span>
             <span className="mt-1.5 text-xs uppercase tracking-widest text-slate-400">
@@ -129,7 +135,11 @@ function ScoreRing({
           </>
         ) : (
           <>
-            <span className="text-2xl font-semibold leading-none tabular-nums tracking-tight">
+            <span
+              className={`${
+                muted ? "text-sm text-slate-300" : "text-2xl text-white"
+              } font-semibold leading-none tabular-nums tracking-tight`}
+            >
               {score ?? "–"}
             </span>
             <span className="mt-1.5 text-xs uppercase tracking-widest text-slate-400">
@@ -460,7 +470,13 @@ function formatHold(minutes: number): string {
   return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
-function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
+function PeopleCheckPanel({
+  data,
+  established,
+}: {
+  data: ScoreResponse;
+  established: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const p = data.score.people;
   if (!p) return null;
@@ -499,7 +515,9 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
     p.medianHoldMinutes !== null
       ? `Median hold ${formatHold(p.medianHoldMinutes)}`
       : "Hold time n/a",
-    `${p.genesisBuyers} early buyer${p.genesisBuyers === 1 ? "" : "s"}`,
+    ...(!established
+      ? [`${p.genesisBuyers} early buyer${p.genesisBuyers === 1 ? "" : "s"}`]
+      : []),
   ];
 
   return (
@@ -515,7 +533,9 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
             <Info size={15} className="text-slate-400" />
             People Check
           </p>
-          <p className="mt-1 truncate text-sm text-slate-300">{summaryParts.join(" · ")}</p>
+          {!open && (
+            <p className="mt-1 truncate text-sm text-slate-300">{summaryParts.join(" · ")}</p>
+          )}
         </div>
         <ChevronDown
           size={16}
@@ -527,7 +547,7 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
 
       {open && (
         <div className="mt-4 animate-fade-up space-y-4">
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className={`grid items-start gap-4 ${established ? "sm:grid-cols-2" : "sm:grid-cols-3"}`}>
             <div className="rounded-2xl border border-white/8 bg-black/20 p-4">
               <p className="text-xs font-semibold uppercase tracking-wide text-slate-300">
                 Underwater
@@ -546,6 +566,10 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
                     breakEvenWallUsd={p.breakEvenWallUsd}
                     windowMinPriceUsd={p.windowMinPriceUsd}
                     windowMaxPriceUsd={p.windowMaxPriceUsd}
+                    buyPriceP05Usd={p.buyPriceP05Usd}
+                    buyPriceP95Usd={p.buyPriceP95Usd}
+                    typicalHolderPriceUsd={p.typicalHolderPriceUsd}
+                    medianUnderwaterLossPct={p.medianUnderwaterLossPct}
                     underwaterHoldersPct={p.underwaterHoldersPct}
                     lowCoverage={lowUnderwaterCoverage}
                   />
@@ -554,10 +578,10 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
                   </p>
                   <p className="mt-2 text-xs leading-relaxed text-slate-400">
                     {p.breakEvenWallUsd !== null
-                      ? `Break-even wall ${formatPrice(p.breakEvenWallUsd)}`
-                      : "No break-even wall"}
+                      ? `Average cost ${formatPrice(p.breakEvenWallUsd)}`
+                      : "No average cost wall"}
                     {p.medianUnderwaterLossPct !== null
-                      ? ` · typical holder down ${p.medianUnderwaterLossPct.toFixed(1)}%`
+                      ? ` · Typical holder down ${p.medianUnderwaterLossPct.toFixed(1)}%`
                       : ""}
                     {` · ${p.holdersCount} priced holder${p.holdersCount === 1 ? "" : "s"}`}
                     {p.underwaterVolumePct !== null
@@ -594,36 +618,38 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
               )}
             </div>
 
-            <div className="rounded-2xl border border-white/8 bg-black/20 p-4">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-300">
-                {p.genesisIsLaunchHour ? "Genesis buyers" : "Early-window buyers"}
-              </p>
-              {p.genesisBuyers === 0 ? (
-                <p className="mt-2 text-sm leading-relaxed text-slate-300">
-                  {p.genesisWindowMinutes === 60
-                    ? "No buyers in the first hour we can see."
-                    : `No buyers in the first ${p.genesisWindowMinutes} min we can see.`}
+            {!established && (
+              <div className="rounded-2xl border border-white/8 bg-black/20 p-4">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-300">
+                  {p.genesisIsLaunchHour ? "Genesis buyers" : "Early-window buyers"}
                 </p>
-              ) : (
-                <>
-                  <p className={`mt-2 text-2xl font-bold leading-tight ${genesisColor}`}>
-                    {p.genesisBuyers}{" "}
+                {p.genesisBuyers === 0 ? (
+                  <p className="mt-2 text-sm leading-relaxed text-slate-300">
                     {p.genesisWindowMinutes === 60
-                      ? "first-hour"
-                      : `first-${p.genesisWindowMinutes}m`}{" "}
-                    buyer{p.genesisBuyers === 1 ? "" : "s"}
+                      ? "No buyers in the first hour we can see."
+                      : `No buyers in the first ${p.genesisWindowMinutes} min we can see.`}
                   </p>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-400">
-                    {p.genesisStillHoldingPct !== null
-                      ? `${formatSharePct(p.genesisStillHoldingPct)} still holding · ${formatUsdCompact(p.genesisBuyVolumeUsd)} bought. `
-                      : ""}
-                    {p.genesisIsLaunchHour
-                      ? "Launch hour."
-                      : `First ${p.genesisWindowMinutes === 60 ? "hour" : `${p.genesisWindowMinutes} min`} of this ${formatWindow(data.score.metrics.windowHours)} view.`}
-                  </p>
-                </>
-              )}
-            </div>
+                ) : (
+                  <>
+                    <p className={`mt-2 text-2xl font-bold leading-tight ${genesisColor}`}>
+                      {p.genesisBuyers}{" "}
+                      {p.genesisWindowMinutes === 60
+                        ? "first-hour"
+                        : `first-${p.genesisWindowMinutes}m`}{" "}
+                      buyer{p.genesisBuyers === 1 ? "" : "s"}
+                    </p>
+                    <p className="mt-2 text-xs leading-relaxed text-slate-400">
+                      {p.genesisStillHoldingPct !== null
+                        ? `${formatSharePct(p.genesisStillHoldingPct)} still holding · ${formatUsdCompact(p.genesisBuyVolumeUsd)} bought. `
+                        : ""}
+                      {p.genesisIsLaunchHour
+                        ? "Launch hour."
+                        : `First ${p.genesisWindowMinutes === 60 ? "hour" : `${p.genesisWindowMinutes} min`} of this ${formatWindow(data.score.metrics.windowHours)} view.`}
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           <p className="text-xs leading-relaxed text-slate-400">
@@ -695,7 +721,7 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
             <TrendingUp size={15} className="text-slate-400" />
             Fresh Volume Momentum
           </p>
-          <p className="mt-1 truncate text-sm text-slate-300">{oneLineSummary}</p>
+          {!open && <p className="mt-1 truncate text-sm text-slate-300">{oneLineSummary}</p>}
         </div>
         <ChevronDown
           size={16}
@@ -814,10 +840,10 @@ function SmartMoneyPanel({ data }: { data: ScoreResponse }) {
             ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) against overall net selling.`
             : freshVolDeclining
               ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) against fading fresh buying.`
-              : freshShareFading
-                ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) even as fresh buyer share slips.`
-                : isLowOrThin
-                  ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}), though the broader window read is thin.`
+              : isLowOrThin
+                ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}), though the broader window read is thin.`
+                : freshShareFading
+                  ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) even as fresh buyer share slips.`
                   : freshVolAccelerating && isNetBuying
                     ? `Experienced wallets are net buying (+${formatUsdCompact(s.smartNetUsd)}) alongside accelerating fresh demand.`
                     : isNetBuying
@@ -844,7 +870,7 @@ function SmartMoneyPanel({ data }: { data: ScoreResponse }) {
             <Wallet size={15} className="text-slate-400" />
             Smart money
           </p>
-          <p className="mt-1 truncate text-sm text-slate-300">{oneLineSummary}</p>
+          {!open && <p className="mt-1 truncate text-sm text-slate-300">{oneLineSummary}</p>}
         </div>
         <ChevronDown
           size={16}
@@ -905,13 +931,19 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
   const singleWalletDriven =
     m.topFreshBuyerSharePct !== null && m.topFreshBuyerSharePct >= SINGLE_WALLET_SHARE_PCT;
   const muteNetFlowPill = score.confidence === "low" && singleWalletDriven;
-  const tension = flowTension(
-    score.band,
-    score.trend.direction,
-    score.momentum?.effectiveLabel ?? null,
-    inflowSharePct,
-    flippingFast,
-  );
+  const momentumNotEnoughData =
+    score.momentum === null ||
+    score.momentum.headlineSource === "suppressed" ||
+    score.momentum.effectiveLabel === null;
+  const tension = momentumNotEnoughData
+    ? null
+    : flowTension(
+        score.band,
+        score.trend.direction,
+        score.momentum?.effectiveLabel ?? null,
+        inflowSharePct,
+        flippingFast,
+      );
   const shareUrl = `${origin}/?token=${token.address}`;
   const blinkUrl = `${origin}/api/actions/fresh-money?token=${token.address}`;
   const change = token.change24hPct ?? null;
@@ -1068,12 +1100,13 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
             score={score.score}
             band={score.band}
             range={score.confidence !== "high" ? score.scoreRange : null}
-            neutral={establishedExistingHolders}
+            neutral={establishedExistingHolders || established}
+            muted={established}
           />
 
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold uppercase tracking-widest text-slate-400">
-              Fresh Money Score
+              {established ? "New-money score (low is normal here)" : "Fresh Money Score"}
             </p>
 
             {/* At most 3 pills: Verdict, Top Risk, Confidence */}
@@ -1140,7 +1173,7 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
           slip={slip}
         />
 
-        <PeopleCheckPanel data={data} />
+        <PeopleCheckPanel data={data} established={established} />
 
         <MomentumPanel data={data} />
 

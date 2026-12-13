@@ -247,6 +247,12 @@ export interface PeopleCheck {
   windowMinPriceUsd: number | null;
   /** Highest executed token price observed across trades in this window. Null when no trade prices are available. */
   windowMaxPriceUsd: number | null;
+  /** 5th percentile of executed buy trade prices in this window (for clipping the break-even gauge scale). */
+  buyPriceP05Usd: number | null;
+  /** 95th percentile of executed buy trade prices in this window (for clipping the break-even gauge scale). */
+  buyPriceP95Usd: number | null;
+  /** Median average buy price across underwater holders ("Typical holder" cost). Null when nobody is underwater. */
+  typicalHolderPriceUsd: number | null;
   /** Median loss of the underwater holders, as a % of their average entry price. Null when nobody is underwater. The underwater % alone is binary — 96% underwater with a 5% median loss is mild, with a 40% median loss it is not — so the card shows the depth, not just the count. */
   medianUnderwaterLossPct: number | null;
   /** Median minutes from a wallet's first buy to its first sell after it. Null when fewer than 3 wallets sold after buying. */
@@ -504,6 +510,16 @@ function median(values: number[]): number | null {
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+function quantile(sorted: number[], q: number): number | null {
+  if (sorted.length === 0) return null;
+  if (sorted.length === 1) return sorted[0];
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+}
+
 /** Executed token price for a trade: the API's per-trade price when present, else volume / tokens moved. */
 function tradePrice(t: TradeRow): number | null {
   if (t.priceUsd !== null && Number.isFinite(t.priceUsd) && t.priceUsd > 0) return t.priceUsd;
@@ -563,12 +579,14 @@ export function analyzePeople(
 
   let windowMinPriceUsd: number | null = null;
   let windowMaxPriceUsd: number | null = null;
+  const buyPrices: number[] = [];
 
   for (const t of sorted) {
     const price = tradePrice(t);
     if (price !== null && price > 0) {
       if (windowMinPriceUsd === null || price < windowMinPriceUsd) windowMinPriceUsd = price;
       if (windowMaxPriceUsd === null || price > windowMaxPriceUsd) windowMaxPriceUsd = price;
+      if (t.kind === "buy") buyPrices.push(price);
     }
     if (!t.wallet) continue;
     const agg = aggFor(t.wallet);
@@ -587,6 +605,9 @@ export function analyzePeople(
       }
     }
   }
+  buyPrices.sort((a, b) => a - b);
+  const buyPriceP05Usd = quantile(buyPrices, 0.05);
+  const buyPriceP95Usd = quantile(buyPrices, 0.95);
 
   // Underwater: holders (net buyers) with a known average entry price.
   let holdersCount = 0;
@@ -599,6 +620,7 @@ export function analyzePeople(
   // of their average entry price. The % alone is binary, so the median loss
   // is what tells a mild dip (5%) from a rout (40%).
   const underwaterLosses: number[] = [];
+  const underwaterAvgBuys: number[] = [];
   // The coverage denominator: all buy volume in the window, so the card can
   // say how much of the buying the underwater read actually describes.
   const totalBuyVolumeUsd = sorted.reduce(
@@ -618,6 +640,7 @@ export function analyzePeople(
         wallCostSum += avgBuy * agg.buyVolume;
         wallVolumeSum += agg.buyVolume;
         underwaterLosses.push(((avgBuy - priceUsd) / avgBuy) * 100);
+        underwaterAvgBuys.push(avgBuy);
       }
     }
   }
@@ -625,6 +648,7 @@ export function analyzePeople(
   const underwaterVolumePct =
     holdersBuyVolume > 0 ? (underwaterBuyVolume / holdersBuyVolume) * 100 : null;
   const breakEvenWallUsd = wallVolumeSum > 0 ? wallCostSum / wallVolumeSum : null;
+  const typicalHolderPriceUsd = median(underwaterAvgBuys);
   const medianUnderwaterLossPct = median(underwaterLosses);
 
   // Musical chairs: median buy→sell time, and how many buyers sold after buying.
@@ -689,6 +713,9 @@ export function analyzePeople(
     breakEvenWallUsd,
     windowMinPriceUsd,
     windowMaxPriceUsd,
+    buyPriceP05Usd,
+    buyPriceP95Usd,
+    typicalHolderPriceUsd,
     medianUnderwaterLossPct,
     medianHoldMinutes,
     sellersPct,
