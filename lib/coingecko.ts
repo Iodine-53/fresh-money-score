@@ -78,6 +78,8 @@ export interface TokenInfo {
   liquidityUsd: number | null;
   /** ISO timestamp of the token's oldest known liquidity pool (`pool_created_at`). Null when unavailable. */
   oldestPoolCreatedAt?: string | null;
+  /** Primary pool address from `top_pools` (used for pool OHLCV candlesticks). Null when unavailable. */
+  topPoolAddress?: string | null;
 }
 
 export interface TradeRow {
@@ -184,12 +186,24 @@ export function olderIsoTimestamp(a: string | null | undefined, b: string | null
 /** GET /onchain/networks/solana/tokens/{address} */
 export async function getTokenInfo(address: string): Promise<TokenInfo> {
   const body = await cgGet<{
-    data: { attributes: Record<string, unknown> };
-    included?: Array<{ type?: string; attributes?: Record<string, unknown> }>;
+    data: {
+      attributes: Record<string, unknown>;
+      relationships?: { top_pools?: { data?: Array<{ id?: string }> } };
+    };
+    included?: Array<{ id?: string; type?: string; attributes?: Record<string, unknown> }>;
   }>(`/onchain/networks/solana/tokens/${address}`, { include: "top_pools" }, 60);
 
   const a = body.data.attributes as Record<string, any>;
   const includedPools = (body.included ?? []).filter((item) => item.type === "pool");
+  const topPoolRefId = body.data.relationships?.top_pools?.data?.[0]?.id;
+  const matchedTopPool =
+    (topPoolRefId ? includedPools.find((p) => p.id === topPoolRefId) : undefined) ??
+    includedPools[0];
+  const rawPoolAddr =
+    str(matchedTopPool?.attributes?.address) ??
+    (topPoolRefId ? topPoolRefId.replace(/^solana_/, "") : null) ??
+    (matchedTopPool?.id ? matchedTopPool.id.replace(/^solana_/, "") : null);
+
   return {
     address,
     name: String(a.name ?? "Unknown token"),
@@ -203,6 +217,7 @@ export async function getTokenInfo(address: string): Promise<TokenInfo> {
     totalSupply: num(a.normalized_total_supply ?? a.total_supply),
     liquidityUsd: num(a.total_reserve_in_usd),
     oldestPoolCreatedAt: earliestPoolCreatedAt(includedPools),
+    topPoolAddress: rawPoolAddr,
   };
 }
 
@@ -250,6 +265,7 @@ export async function getOldestPoolCreatedAt(address: string): Promise<string | 
         totalSupply: num(a.normalized_total_supply ?? a.total_supply),
         liquidityUsd: num(a.total_reserve_in_usd),
         oldestPoolCreatedAt: null,
+        topPoolAddress: null,
       });
     }
   } catch (err) {
@@ -687,4 +703,84 @@ export async function resolveTokenAddress(query: string): Promise<string> {
     throw new ApiError(404, "token_not_found", `Couldn't find a Solana token called "${q}". Try pasting its mint address.`);
   }
   return match.address;
+}
+
+export type OhlcvTimeframe = "second" | "minute" | "hour" | "day";
+
+export interface OhlcvCandle {
+  ts: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volumeUsd: number;
+}
+
+/**
+ * GET /onchain/networks/solana/pools/{pool_address}/ohlcv/{timeframe}
+ *
+ * Returns OHLCV candles sorted oldest-first (ms timestamps). Throws ApiError
+ * on upstream errors so callers can choose to fall back or degrade cleanly.
+ */
+export async function getPoolOhlcv(
+  poolAddress: string,
+  tokenAddress: string,
+  options: {
+    timeframe: OhlcvTimeframe;
+    aggregate: number;
+    beforeTimestampSec?: number;
+    limit?: number;
+    includeEmpty?: boolean;
+  },
+): Promise<OhlcvCandle[]> {
+  const body = await cgGet<{
+    data?: { attributes?: { ohlcv_list?: unknown[] } };
+  }>(
+    `/onchain/networks/solana/pools/${poolAddress}/ohlcv/${options.timeframe}`,
+    {
+      aggregate: options.aggregate,
+      before_timestamp: options.beforeTimestampSec,
+      limit: Math.min(1000, Math.max(1, options.limit ?? 100)),
+      currency: "usd",
+      token: tokenAddress,
+      include_empty_intervals: options.includeEmpty === false ? "false" : "true",
+    },
+    30,
+  );
+
+  const raw = body.data?.attributes?.ohlcv_list ?? [];
+  const candles: OhlcvCandle[] = [];
+  for (const entry of raw) {
+    if (!Array.isArray(entry) || entry.length < 6) continue;
+    const rawTs = Number(entry[0]);
+    const open = Number(entry[1]);
+    const high = Number(entry[2]);
+    const low = Number(entry[3]);
+    const close = Number(entry[4]);
+    const volumeUsd = Number(entry[5]);
+    if (
+      !Number.isFinite(rawTs) ||
+      !Number.isFinite(open) ||
+      !Number.isFinite(high) ||
+      !Number.isFinite(low) ||
+      !Number.isFinite(close) ||
+      open <= 0 ||
+      high <= 0 ||
+      low <= 0 ||
+      close <= 0
+    ) {
+      continue;
+    }
+    const ts = rawTs < 1e12 ? rawTs * 1000 : rawTs;
+    candles.push({
+      ts,
+      open,
+      high,
+      low,
+      close,
+      volumeUsd: Number.isFinite(volumeUsd) ? volumeUsd : 0,
+    });
+  }
+  candles.sort((a, b) => a.ts - b.ts);
+  return candles;
 }

@@ -1,10 +1,12 @@
 import type { TokenInfo } from "@/lib/coingecko";
 import type { ScoreResult } from "@/lib/score";
+import type { MomentumChartData } from "@/lib/score-service";
 
 export interface ScoreResponse {
   ok: true;
   token: TokenInfo & { id: string };
   score: ScoreResult;
+  momentumChart?: MomentumChartData | null;
   computedAt: string;
   attribution: string;
 }

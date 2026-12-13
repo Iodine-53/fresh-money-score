@@ -6,15 +6,23 @@ import {
   getCoinMarket,
   getHoldersChart,
   getOldestPoolCreatedAt,
+  getPoolOhlcv,
   getTokenInfo,
   getTopHolders,
   getTrades,
   getTradesRange,
   olderIsoTimestamp,
+  type OhlcvCandle,
+  type OhlcvTimeframe,
   type TokenInfo,
   type TradeRow,
 } from "./coingecko";
-import { buildScore, type ScoreResult } from "./score";
+import {
+  SINGLE_WALLET_SHARE_PCT,
+  SMART_MONEY_MIN_TOKENS,
+  buildScore,
+  type ScoreResult,
+} from "./score";
 
 /**
  * The trade window the score reads. "live" is the default: the 300 most
@@ -36,10 +44,196 @@ export function parseRange(value: string | null): RangeKey {
   return value === "30m" || value === "1h" || value === "24h" ? value : "live";
 }
 
+export type BuyMarkerKind = "recycled" | "new" | "experienced" | "unclassified";
+
+export interface BuyMarker {
+  ts: number;
+  priceUsd: number;
+  volumeUsd: number;
+  wallet: string;
+  kind: BuyMarkerKind;
+}
+
+export interface MomentumChartData {
+  poolAddress: string | null;
+  timeframe: OhlcvTimeframe;
+  aggregate: number;
+  granularityLabel: string;
+  intervalMs: number;
+  windowStartMs: number;
+  windowEndMs: number;
+  candles: OhlcvCandle[];
+  markers: BuyMarker[];
+  topBuyerSharePct: number | null;
+  dominantWalletFlag: boolean;
+}
+
 export interface TokenScorePayload {
   token: TokenInfo;
   score: ScoreResult;
+  momentumChart: MomentumChartData | null;
   computedAt: string;
+}
+
+interface GranularitySpec {
+  timeframe: OhlcvTimeframe;
+  aggregate: number;
+  granularityLabel: string;
+  intervalMs: number;
+}
+
+export function chooseOhlcvGranularity(windowMs: number): GranularitySpec {
+  if (windowMs <= 8 * 60_000) {
+    return { timeframe: "second", aggregate: 15, granularityLabel: "15s", intervalMs: 15_000 };
+  }
+  if (windowMs <= 90 * 60_000) {
+    return { timeframe: "minute", aggregate: 1, granularityLabel: "1m", intervalMs: 60_000 };
+  }
+  if (windowMs <= 6 * 3_600_000) {
+    return { timeframe: "minute", aggregate: 5, granularityLabel: "5m", intervalMs: 5 * 60_000 };
+  }
+  if (windowMs <= 24 * 3_600_000) {
+    return { timeframe: "minute", aggregate: 15, granularityLabel: "15m", intervalMs: 15 * 60_000 };
+  }
+  if (windowMs <= 72 * 3_600_000) {
+    return { timeframe: "hour", aggregate: 1, granularityLabel: "1h", intervalMs: 3_600_000 };
+  }
+  return { timeframe: "hour", aggregate: 4, granularityLabel: "4h", intervalMs: 4 * 3_600_000 };
+}
+
+function tradePriceUsd(t: TradeRow): number | null {
+  if (t.priceUsd !== null && Number.isFinite(t.priceUsd) && t.priceUsd > 0) return t.priceUsd;
+  if (t.tokenAmount > 0 && t.volumeUsd > 0) return t.volumeUsd / t.tokenAmount;
+  return null;
+}
+
+async function buildMomentumChart(input: {
+  trades: TradeRow[];
+  firstTime: Map<string, boolean | null>;
+  activity: Map<string, number | null>;
+  tokenAddress: string;
+  poolAddress: string | null;
+}): Promise<MomentumChartData | null> {
+  if (input.trades.length === 0) return null;
+  const sorted = [...input.trades].sort((a, b) => a.ts - b.ts);
+  const windowStartMs = sorted[0].ts;
+  const windowEndMs = sorted[sorted.length - 1].ts;
+  const windowMs = Math.max(0, windowEndMs - windowStartMs);
+
+  const buyVolumeByWallet = new Map<string, number>();
+  const sellers = new Set<string>();
+  let totalBuyVolumeUsd = 0;
+
+  for (const t of sorted) {
+    if (t.kind === "buy") {
+      totalBuyVolumeUsd += t.volumeUsd;
+      if (t.wallet) {
+        buyVolumeByWallet.set(t.wallet, (buyVolumeByWallet.get(t.wallet) ?? 0) + t.volumeUsd);
+      }
+    } else if (t.wallet) {
+      sellers.add(t.wallet);
+    }
+  }
+
+  const rankedBuyers = [...buyVolumeByWallet.entries()].sort((a, b) => b[1] - a[1]);
+  const top20Buyers = new Set(rankedBuyers.slice(0, SMART_MONEY_CAP).map(([wallet]) => wallet));
+  const topBuyerSharePct =
+    totalBuyVolumeUsd > 0 && rankedBuyers.length > 0
+      ? (rankedBuyers[0][1] / totalBuyVolumeUsd) * 100
+      : null;
+  const dominantWalletFlag =
+    topBuyerSharePct !== null && topBuyerSharePct >= SINGLE_WALLET_SHARE_PCT;
+
+  const markers: BuyMarker[] = [];
+  for (const t of sorted) {
+    if (t.kind !== "buy") continue;
+    const priceUsd = tradePriceUsd(t);
+    if (priceUsd === null || !(priceUsd > 0)) continue;
+
+    let kind: BuyMarkerKind = "unclassified";
+    if (t.wallet && top20Buyers.has(t.wallet)) {
+      if (sellers.has(t.wallet)) {
+        kind = "recycled";
+      } else if (input.firstTime.get(t.wallet) === true) {
+        kind = "new";
+      } else {
+        const distinctTokens = input.activity.get(t.wallet) ?? null;
+        if (distinctTokens !== null && distinctTokens >= SMART_MONEY_MIN_TOKENS) {
+          kind = "experienced";
+        }
+      }
+    }
+
+    markers.push({
+      ts: t.ts,
+      priceUsd,
+      volumeUsd: t.volumeUsd,
+      wallet: t.wallet,
+      kind,
+    });
+  }
+
+  let spec = chooseOhlcvGranularity(windowMs);
+  let candles: OhlcvCandle[] = [];
+
+  if (input.poolAddress) {
+    const fetchCandlesFor = async (candidate: GranularitySpec): Promise<OhlcvCandle[]> => {
+      const beforeTimestampSec =
+        Math.ceil(windowEndMs / 1000) + Math.ceil(candidate.intervalMs / 1000);
+      const limit = Math.min(
+        1000,
+        Math.max(12, Math.ceil(Math.max(windowMs, candidate.intervalMs) / candidate.intervalMs) + 4),
+      );
+      const raw = await getPoolOhlcv(input.poolAddress!, input.tokenAddress, {
+        timeframe: candidate.timeframe,
+        aggregate: candidate.aggregate,
+        beforeTimestampSec,
+        limit,
+        includeEmpty: true,
+      });
+      return raw.filter(
+        (c) => c.ts + candidate.intervalMs >= windowStartMs && c.ts <= windowEndMs,
+      );
+    };
+
+    try {
+      candles = await fetchCandlesFor(spec);
+    } catch {
+      candles = [];
+    }
+
+    if (candles.length === 0 && spec.timeframe === "second") {
+      const fallbackSpec: GranularitySpec = {
+        timeframe: "minute",
+        aggregate: 1,
+        granularityLabel: "1m",
+        intervalMs: 60_000,
+      };
+      try {
+        const fallbackCandles = await fetchCandlesFor(fallbackSpec);
+        if (fallbackCandles.length > 0) {
+          candles = fallbackCandles;
+          spec = fallbackSpec;
+        }
+      } catch {
+        candles = [];
+      }
+    }
+  }
+
+  return {
+    poolAddress: input.poolAddress,
+    timeframe: spec.timeframe,
+    aggregate: spec.aggregate,
+    granularityLabel: spec.granularityLabel,
+    intervalMs: spec.intervalMs,
+    windowStartMs,
+    windowEndMs,
+    candles,
+    markers,
+    topBuyerSharePct,
+    dominantWalletFlag,
+  };
 }
 
 /**
@@ -52,7 +246,11 @@ export interface TokenScorePayload {
  * chart, and the card shows the actual window covered, which for a hot token
  * on 24h is shorter than a day because the range fetch is capped.
  */
-export async function scoreToken(address: string, range: RangeKey = "live"): Promise<TokenScorePayload> {
+export async function scoreToken(
+  address: string,
+  range: RangeKey = "live",
+  options: { includeChart?: boolean } = {},
+): Promise<TokenScorePayload> {
   const token = await getTokenInfo(address);
 
   // The wider-window context: a short window can flip on one burst rolling
@@ -109,7 +307,22 @@ export async function scoreToken(address: string, range: RangeKey = "live"): Pro
     contextRange: contextRange ?? undefined,
   });
 
-  return { token, score, computedAt: new Date().toISOString() };
+  const tooThinToScore =
+    score.bandLabel === "Too thin to score" ||
+    (score.score === null && score.scoreRange === null);
+
+  const momentumChart =
+    options.includeChart && score.momentum !== null && !tooThinToScore
+      ? await buildMomentumChart({
+          trades,
+          firstTime,
+          activity,
+          tokenAddress: address,
+          poolAddress: token.topPoolAddress ?? null,
+        })
+      : null;
+
+  return { token, score, momentumChart, computedAt: new Date().toISOString() };
 }
 
 /** First-time map for the window's buyers, keyed by wallet. Empty when there is nothing to check. */

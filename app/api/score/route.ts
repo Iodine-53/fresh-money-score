@@ -19,13 +19,14 @@ export async function GET(request: NextRequest) {
 
   try {
     const address = await resolveTokenAddress(query);
-    const payload = await scoreToken(address, range);
+    const payload = await scoreToken(address, range, { includeChart: true });
 
     return NextResponse.json(
       {
         ok: true,
         token: { ...payload.token, id: address },
         score: payload.score,
+        momentumChart: payload.momentumChart,
         computedAt: payload.computedAt,
         attribution: "Data by CoinGecko",
         elapsedMs: Date.now() - startedAt,

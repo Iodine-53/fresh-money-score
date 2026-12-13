@@ -43,6 +43,7 @@ import {
   TrendPill,
 } from "./ui";
 import { BreakEvenWallBar } from "./BreakEvenWallBar";
+import { MomentumCandlestickChart } from "./MomentumCandlestickChart";
 
 const CONFIDENCE_STYLE: Record<Confidence, { label: string; className: string }> = {
   high: { label: "High confidence", className: "border-fresh/30 bg-fresh/10 text-fresh" },
@@ -637,28 +638,22 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
 
 const MOMENTUM_COPY: Record<
   MomentumLabel,
-  { label: string; badge: string; color: string; barTop: string; barRest: string }
+  { label: string; badge: string; color: string }
 > = {
   accelerating: {
     label: "Accelerating",
     badge: "bg-fresh/15 text-fresh",
     color: "text-fresh",
-    barTop: "bg-fresh",
-    barRest: "bg-fresh/40",
   },
   steady: {
     label: "Steady",
     badge: "bg-amberish/15 text-amberish",
     color: "text-amberish",
-    barTop: "bg-amberish",
-    barRest: "bg-amberish/40",
   },
   declining: {
     label: "Declining",
     badge: "bg-dangerish/15 text-dangerish",
     color: "text-dangerish",
-    barTop: "bg-dangerish",
-    barRest: "bg-dangerish/40",
   },
 };
 
@@ -670,10 +665,12 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
   const effectiveLabel = m.effectiveLabel;
   const effectiveChangePct = m.effectiveChangePct;
   const copy = effectiveLabel ? MOMENTUM_COPY[effectiveLabel] : null;
-  const max = Math.max(...m.bucketsUsd, 1);
   const lastBuyers = m.bucketsBuyers[3];
   const singleWalletDominated =
     m.topFreshBuyerSharePct !== null && m.topFreshBuyerSharePct >= SINGLE_WALLET_SHARE_PCT;
+  const tooThinToScore =
+    data.score.bandLabel === "Too thin to score" ||
+    (data.score.score === null && data.score.scoreRange === null);
 
   const formattedPct =
     effectiveChangePct === null
@@ -684,9 +681,6 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
     m.headlineSource === "suppressed" || !copy
       ? `Not enough data · ${m.freshBuyers} fresh buyer${m.freshBuyers === 1 ? "" : "s"} · Latest ${formatUsdCompact(m.bucketsUsd[3])}`
       : `${formattedPct} (${copy.label})${m.headlineSource === "exTop" ? " · excl. top buyer" : ""} · Latest ${formatUsdCompact(m.bucketsUsd[3])}`;
-
-  const barTopClass = copy ? copy.barTop : "bg-slate-400";
-  const barRestClass = copy ? copy.barRest : "bg-white/15";
 
   return (
     <div className="border-t border-white/8 pt-6">
@@ -762,22 +756,9 @@ function MomentumPanel({ data }: { data: ScoreResponse }) {
               </p>
             )}
 
-          <div className="flex h-28 items-end gap-2">
-            {m.bucketsUsd.map((v, i) => (
-              <div key={i} className="flex flex-1 flex-col items-center gap-1.5">
-                <span className="text-xs font-semibold tabular-nums text-slate-300">
-                  {formatUsdCompact(v)}
-                </span>
-                <div
-                  className={`w-full rounded-t-md ${i === 3 ? barTopClass : barRestClass}`}
-                  style={{ height: `${Math.max(4, (v / max) * 64)}px` }}
-                />
-                <span className="text-xs text-slate-400">
-                  {i === 3 ? "Latest" : `Slice ${i + 1}`}
-                </span>
-              </div>
-            ))}
-          </div>
+          {!tooThinToScore && data.momentumChart && (
+            <MomentumCandlestickChart chart={data.momentumChart} />
+          )}
         </div>
       )}
     </div>
