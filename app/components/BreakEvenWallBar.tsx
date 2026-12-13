@@ -11,16 +11,6 @@ interface BreakEvenWallBarProps {
   lowCoverage: boolean;
 }
 
-function edgeAwareStyle(pct: number): {
-  left?: string;
-  right?: string;
-  transform?: string;
-} {
-  if (pct <= 36) return { left: "0%" };
-  if (pct >= 64) return { right: "0%" };
-  return { left: `${pct}%`, transform: "translateX(-50%)" };
-}
-
 export function BreakEvenWallBar({
   currentPriceUsd,
   breakEvenWallUsd,
@@ -106,7 +96,7 @@ export function BreakEvenWallBar({
   const deltaFormatted = `${deltaPct >= 0 ? "+" : "−"}${Math.abs(deltaPct).toFixed(1)}%`;
 
   return (
-    <div className="mt-4 rounded-2xl border border-white/10 bg-[#0d1117] p-4">
+    <div className="mt-4 overflow-hidden rounded-2xl border border-white/10 bg-[#0d1117] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold uppercase tracking-wide text-slate-300">
           Price vs. Break-Even
@@ -122,18 +112,8 @@ export function BreakEvenWallBar({
         </span>
       </div>
 
-      {/* Top marker label: Current Price */}
-      <div className="relative mt-3 h-5">
-        <span
-          className="absolute top-0 whitespace-nowrap font-mono text-xs font-semibold tabular-nums text-white"
-          style={edgeAwareStyle(currentPct)}
-        >
-          Now {formatPrice(current)}
-        </span>
-      </div>
-
       {/* Scaled horizontal track with shaded pressure/support zone */}
-      <div className="relative my-1.5 flex h-5 items-center">
+      <div className="relative mt-4 mb-3 flex h-5 items-center">
         <div className="relative h-2 w-full rounded-full bg-[#161b22] ring-1 ring-white/10">
           {/* Shaded gap between currentPrice and breakEvenWallPrice */}
           <div
@@ -163,20 +143,43 @@ export function BreakEvenWallBar({
         />
       </div>
 
-      {/* Bottom marker label: Break-Even Wall */}
-      <div className="relative mt-0.5 h-5">
-        <span
-          className={`absolute top-0 whitespace-nowrap font-mono text-xs font-semibold tabular-nums ${
-            isResistance ? "text-amber-300" : "text-emerald-300"
-          }`}
-          style={edgeAwareStyle(wallPct)}
-        >
-          Break-Even Wall: {formatPrice(wall)} ({deltaFormatted})
-        </span>
+      {/* Marker values: responsive rows that never overflow narrow cards */}
+      <div className="space-y-1.5 text-xs">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+          <span className="inline-flex items-center gap-1.5 text-slate-300">
+            <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-white ring-1 ring-white/20" />
+            Now
+          </span>
+          <span className="break-all font-mono font-semibold tabular-nums text-white">
+            {formatPrice(current)}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+          <span
+            className={`inline-flex items-center gap-1.5 ${
+              isResistance ? "text-amber-300" : "text-emerald-300"
+            }`}
+          >
+            <span
+              className={`h-3 w-0.5 shrink-0 border-l-2 border-dashed ${
+                isResistance ? "border-red-400" : "border-emerald-400"
+              }`}
+            />
+            Break-Even Wall
+          </span>
+          <span
+            className={`break-all font-mono font-semibold tabular-nums ${
+              isResistance ? "text-amber-300" : "text-emerald-300"
+            }`}
+          >
+            {formatPrice(wall)} ({deltaFormatted})
+          </span>
+        </div>
       </div>
 
       {/* Window price bounds footer */}
-      <div className="mt-2 flex items-center justify-between font-mono text-xs tabular-nums text-slate-400">
+      <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 font-mono text-xs tabular-nums text-slate-400">
         <span>Low {formatPrice(rawMin)}</span>
         <span>High {formatPrice(rawMax)}</span>
       </div>

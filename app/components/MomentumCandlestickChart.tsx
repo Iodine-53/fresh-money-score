@@ -1,43 +1,76 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CandlestickSeries,
+  ColorType,
+  CrosshairMode,
+  HistogramSeries,
+  createChart,
+  type IChartApi,
+  type ISeriesApi,
+  type UTCTimestamp,
+} from "lightweight-charts";
+import { RotateCcw } from "lucide-react";
 import type { OhlcvCandle } from "@/lib/coingecko";
 import type { BuyMarker, BuyMarkerKind, MomentumChartData } from "@/lib/score-service";
 import { formatPrice, formatSharePct, formatUsdCompact, shortAddress } from "@/lib/format";
 
 const MARKER_META: Record<
   BuyMarkerKind,
-  { label: string; fill: string; textClass: string; dotClass: string; order: number }
+  {
+    label: string;
+    fill: string;
+    textClass: string;
+    dotClass: string;
+    badgeClass: string;
+    order: number;
+  }
 > = {
-  unclassified: {
-    label: "Unclassified",
-    fill: "#94A3B8",
-    textClass: "text-slate-300",
-    dotClass: "bg-slate-400",
-    order: 0,
-  },
-  experienced: {
-    label: "Experienced",
-    fill: "#38BDF8",
-    textClass: "text-sky-300",
-    dotClass: "bg-sky-400",
-    order: 1,
+  recycled: {
+    label: "Recycled",
+    fill: "#FF5A5F",
+    textClass: "text-dangerish",
+    dotClass: "bg-dangerish",
+    badgeClass: "border-dangerish/35 bg-dangerish/15 text-dangerish",
+    order: 3,
   },
   new: {
     label: "New",
     fill: "#B8F53B",
     textClass: "text-fresh",
     dotClass: "bg-fresh",
+    badgeClass: "border-fresh/35 bg-fresh/15 text-fresh",
     order: 2,
   },
-  recycled: {
-    label: "Recycled",
-    fill: "#FF5A5F",
-    textClass: "text-dangerish",
-    dotClass: "bg-dangerish",
-    order: 3,
+  experienced: {
+    label: "Experienced",
+    fill: "#38BDF8",
+    textClass: "text-sky-300",
+    dotClass: "bg-sky-400",
+    badgeClass: "border-sky-400/35 bg-sky-400/15 text-sky-300",
+    order: 1,
+  },
+  unclassified: {
+    label: "Unclassified",
+    fill: "#94A3B8",
+    textClass: "text-slate-300",
+    dotClass: "bg-slate-400",
+    badgeClass: "border-white/15 bg-white/5 text-slate-300",
+    order: 0,
   },
 };
+
+const LEGEND_ORDER: BuyMarkerKind[] = ["recycled", "new", "experienced", "unclassified"];
+
+interface PlottedDot {
+  id: number;
+  marker: BuyMarker;
+  cx: number;
+  cy: number;
+  r: number;
+  offScale: "high" | "low" | null;
+}
 
 function formatAxisTime(tsMs: number, spanMs: number): string {
   const d = new Date(tsMs);
@@ -53,320 +86,606 @@ function formatAxisTime(tsMs: number, spanMs: number): string {
   return hhmm;
 }
 
-const SVG_W = 600;
-const SVG_H = 220;
-const PAD_L = 8;
-const PAD_R = 8;
-const PAD_T = 12;
-const PAD_B = 12;
-const PLOT_W = SVG_W - PAD_L - PAD_R;
-const PLOT_H = SVG_H - PAD_T - PAD_B;
+function dotRadiusForUsd(volumeUsd: number, kind: BuyMarkerKind): number {
+  const base = kind === "unclassified" ? 3 : 3.75;
+  const boost = Math.log10(Math.max(100, volumeUsd) / 100) * 1.4;
+  return Math.max(3, Math.min(7, base + boost));
+}
+
+function precisionForPrice(price: number): { precision: number; minMove: number } {
+  if (!(price > 0) || !Number.isFinite(price)) return { precision: 4, minMove: 0.0001 };
+  if (price >= 100) return { precision: 2, minMove: 0.01 };
+  if (price >= 1) return { precision: 3, minMove: 0.001 };
+  if (price >= 0.01) return { precision: 4, minMove: 0.0001 };
+  if (price >= 0.0001) return { precision: 6, minMove: 0.000001 };
+  if (price >= 0.000001) return { precision: 8, minMove: 0.00000001 };
+  return { precision: 10, minMove: 0.0000000001 };
+}
+
+function dedupeCandles(candles: OhlcvCandle[]): OhlcvCandle[] {
+  const bySec = new Map<number, OhlcvCandle>();
+  for (const c of candles) {
+    const sec = Math.floor(c.ts / 1000);
+    const existing = bySec.get(sec);
+    if (!existing) {
+      bySec.set(sec, { ...c, ts: sec * 1000 });
+    } else {
+      bySec.set(sec, {
+        ts: sec * 1000,
+        open: existing.open,
+        high: Math.max(existing.high, c.high),
+        low: Math.min(existing.low, c.low),
+        close: c.close,
+        volumeUsd: existing.volumeUsd + c.volumeUsd,
+      });
+    }
+  }
+  return [...bySec.values()].sort((a, b) => a.ts - b.ts);
+}
+
+function findContainingCandleIndex(candleTimesSec: number[], targetSec: number): number {
+  let lo = 0;
+  let hi = candleTimesSec.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (candleTimesSec[mid] <= targetSec) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return Math.max(0, Math.min(candleTimesSec.length - 1, hi));
+}
 
 export function MomentumCandlestickChart({ chart }: { chart: MomentumChartData }) {
-  const [hoverInfo, setHoverInfo] = useState<
-    | { type: "marker"; marker: BuyMarker; x: number; y: number }
-    | { type: "candle"; candle: OhlcvCandle; x: number }
-    | null
-  >(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const chartApiRef = useRef<IChartApi | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
 
-  const layout = useMemo(() => {
-    const { candles, markers, windowStartMs, windowEndMs, intervalMs } = chart;
-    const domainStart =
-      candles.length > 0 ? Math.min(windowStartMs, candles[0].ts) : windowStartMs;
-    const domainEnd =
-      candles.length > 0
-        ? Math.max(windowEndMs, candles[candles.length - 1].ts + intervalMs)
-        : windowEndMs;
-    const rawTimeSpan = domainEnd - domainStart;
-    const safeTimeSpan = rawTimeSpan > 0 ? rawTimeSpan : Math.max(intervalMs, 60_000);
-    const effectiveStart = rawTimeSpan > 0 ? domainStart : domainStart - safeTimeSpan / 2;
+  const [visibleKinds, setVisibleKinds] = useState<Record<BuyMarkerKind, boolean>>({
+    recycled: true,
+    new: true,
+    experienced: true,
+    unclassified: true,
+  });
+  const [paneSize, setPaneSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+  const [plottedDots, setPlottedDots] = useState<PlottedDot[]>([]);
+  const [hoveredDot, setHoveredDot] = useState<PlottedDot | null>(null);
+  const [pinnedDot, setPinnedDot] = useState<PlottedDot | null>(null);
+  const [hoveredCandle, setHoveredCandle] = useState<OhlcvCandle | null>(null);
+  const [isZoomed, setIsZoomed] = useState(false);
 
-    let rawMin = Infinity;
-    let rawMax = -Infinity;
-    for (const c of candles) {
-      if (c.low < rawMin) rawMin = c.low;
-      if (c.high > rawMax) rawMax = c.high;
-    }
-    for (const m of markers) {
-      if (m.priceUsd < rawMin) rawMin = m.priceUsd;
-      if (m.priceUsd > rawMax) rawMax = m.priceUsd;
-    }
-    if (!Number.isFinite(rawMin) || !Number.isFinite(rawMax)) {
-      rawMin = 0;
-      rawMax = 1;
-    }
-    const priceSpan = rawMax - rawMin;
-    const padPrice = priceSpan > 0 ? priceSpan * 0.08 : Math.max(rawMax * 0.04, 1e-12);
-    const minPrice = Math.max(0, rawMin - padPrice);
-    const maxPrice = rawMax + padPrice;
-    const domainPriceSpan = maxPrice - minPrice || 1;
+  const candles = useMemo(() => dedupeCandles(chart.candles), [chart.candles]);
+  const candleTimesSec = useMemo(() => candles.map((c) => Math.floor(c.ts / 1000)), [candles]);
+  const candleBySec = useMemo(() => {
+    const map = new Map<number, OhlcvCandle>();
+    for (const c of candles) map.set(Math.floor(c.ts / 1000), c);
+    return map;
+  }, [candles]);
 
-    const toX = (ts: number) => PAD_L + ((ts - effectiveStart) / safeTimeSpan) * PLOT_W;
-    const toY = (price: number) =>
-      PAD_T + PLOT_H - ((price - minPrice) / domainPriceSpan) * PLOT_H;
-
-    const candleWidth = Math.max(
-      2.5,
-      Math.min(18, ((intervalMs / safeTimeSpan) * PLOT_W) * 0.72),
-    );
-
-    const plottedMarkers = [...markers]
-      .sort((a, b) => MARKER_META[a.kind].order - MARKER_META[b.kind].order || a.ts - b.ts)
-      .map((m) => ({
-        marker: m,
-        cx: toX(m.ts),
-        cy: toY(m.priceUsd),
-      }));
-
-    const plottedCandles = candles.map((c) => {
-      const center = toX(c.ts + intervalMs / 2);
-      const yHigh = toY(c.high);
-      const yLow = toY(c.low);
-      const yOpen = toY(c.open);
-      const yClose = toY(c.close);
-      const bull = c.close >= c.open;
-      return {
-        candle: c,
-        cx: center,
-        x: center - candleWidth / 2,
-        w: candleWidth,
-        yHigh,
-        yLow,
-        bodyTop: Math.min(yOpen, yClose),
-        bodyHeight: Math.max(1.5, Math.abs(yClose - yOpen)),
-        bull,
-      };
-    });
-
+  const stats = useMemo(() => {
     const counts: Record<BuyMarkerKind, number> = {
       recycled: 0,
       new: 0,
       experienced: 0,
       unclassified: 0,
     };
-    for (const m of markers) counts[m.kind] += 1;
-
-    return {
-      effectiveStart,
-      safeTimeSpan,
-      minPrice,
-      midPrice: (minPrice + maxPrice) / 2,
-      maxPrice,
-      plottedCandles,
-      plottedMarkers,
-      counts,
+    const volumeUsd: Record<BuyMarkerKind, number> = {
+      recycled: 0,
+      new: 0,
+      experienced: 0,
+      unclassified: 0,
     };
-  }, [chart]);
-
-  function handlePointerMove(e: React.PointerEvent<SVGSVGElement>) {
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const svgX = ((e.clientX - rect.left) / rect.width) * SVG_W;
-    const svgY = ((e.clientY - rect.top) / rect.height) * SVG_H;
-
-    let bestMarker: { marker: BuyMarker; x: number; y: number; dist: number } | null = null;
-    for (const item of layout.plottedMarkers) {
-      const dx = item.cx - svgX;
-      const dy = item.cy - svgY;
-      const dist = Math.hypot(dx, dy);
-      if (dist <= 14 && (!bestMarker || dist < bestMarker.dist)) {
-        bestMarker = { marker: item.marker, x: item.cx, y: item.cy, dist };
-      }
+    for (const m of chart.markers) {
+      counts[m.kind] += 1;
+      volumeUsd[m.kind] += m.volumeUsd;
     }
-    if (bestMarker) {
-      setHoverInfo({
-        type: "marker",
-        marker: bestMarker.marker,
-        x: bestMarker.x,
-        y: bestMarker.y,
-      });
+    return { counts, volumeUsd };
+  }, [chart.markers]);
+
+  const filteredMarkers = useMemo(
+    () =>
+      chart.markers
+        .filter((m) => visibleKinds[m.kind])
+        .sort((a, b) => MARKER_META[a.kind].order - MARKER_META[b.kind].order || a.ts - b.ts),
+    [chart.markers, visibleKinds],
+  );
+
+  const offScaleCount = useMemo(
+    () => plottedDots.filter((d) => d.offScale !== null).length,
+    [plottedDots],
+  );
+
+  const syncOverlay = useCallback(() => {
+    const api = chartApiRef.current;
+    const series = candleSeriesRef.current;
+    if (!api || !series || candleTimesSec.length === 0) {
+      setPlottedDots([]);
       return;
     }
 
-    let bestCandle: { candle: OhlcvCandle; x: number; dist: number } | null = null;
-    for (const item of layout.plottedCandles) {
-      const dist = Math.abs(item.cx - svgX);
-      if (dist <= 20 && (!bestCandle || dist < bestCandle.dist)) {
-        bestCandle = { candle: item.candle, x: item.cx, dist };
+    const size = api.paneSize(0);
+    if (!(size.width > 0) || !(size.height > 0)) return;
+    setPaneSize({ width: size.width, height: size.height });
+
+    const timeScale = api.timeScale();
+    const intervalSec = Math.max(1, chart.intervalMs / 1000);
+    const fallbackStep = timeScale.options().barSpacing || 8;
+    const nextDots: PlottedDot[] = [];
+
+    for (let idx = 0; idx < filteredMarkers.length; idx++) {
+      const m = filteredMarkers[idx];
+      const tSec = m.ts / 1000;
+      const cIdx = findContainingCandleIndex(candleTimesSec, tSec);
+      const cTime = candleTimesSec[cIdx];
+      const xCenter = timeScale.timeToCoordinate(cTime as UTCTimestamp);
+      if (xCenter === null) continue;
+
+      let stepPx = fallbackStep;
+      if (cIdx + 1 < candleTimesSec.length) {
+        const nextX = timeScale.timeToCoordinate(candleTimesSec[cIdx + 1] as UTCTimestamp);
+        if (nextX !== null && nextX > xCenter) stepPx = nextX - xCenter;
+      } else if (cIdx - 1 >= 0) {
+        const prevX = timeScale.timeToCoordinate(candleTimesSec[cIdx - 1] as UTCTimestamp);
+        if (prevX !== null && xCenter > prevX) stepPx = xCenter - prevX;
       }
+
+      const frac = Math.max(0, Math.min(1, (tSec - cTime) / intervalSec));
+      const cx = xCenter + (frac - 0.5) * stepPx;
+      if (cx < -6 || cx > size.width + 6) continue;
+
+      const rawY = series.priceToCoordinate(m.priceUsd);
+      let cy: number;
+      let offScale: "high" | "low" | null = null;
+      if (rawY === null) {
+        // When priceToCoordinate returns null, check candle close to determine high vs low
+        const refCandle = candles[cIdx];
+        if (refCandle && m.priceUsd >= refCandle.high) {
+          cy = 10;
+          offScale = "high";
+        } else {
+          cy = size.height - 10;
+          offScale = "low";
+        }
+      } else if (rawY < 9) {
+        cy = 10;
+        offScale = "high";
+      } else if (rawY > size.height - 9) {
+        cy = size.height - 10;
+        offScale = "low";
+      } else {
+        cy = rawY;
+      }
+
+      nextDots.push({
+        id: idx,
+        marker: m,
+        cx,
+        cy,
+        r: dotRadiusForUsd(m.volumeUsd, m.kind),
+        offScale,
+      });
     }
-    if (bestCandle) {
-      setHoverInfo({ type: "candle", candle: bestCandle.candle, x: bestCandle.x });
-    } else {
-      setHoverInfo(null);
+
+    setPlottedDots(nextDots);
+  }, [candleTimesSec, candles, chart.intervalMs, filteredMarkers]);
+
+  const plottedDotsRef = useRef<PlottedDot[]>([]);
+  plottedDotsRef.current = plottedDots;
+  const syncOverlayRef = useRef(syncOverlay);
+  syncOverlayRef.current = syncOverlay;
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || candles.length === 0) {
+      chartApiRef.current = null;
+      candleSeriesRef.current = null;
+      return;
     }
+
+    const sortedPrices = candles.map((c) => c.close).sort((a, b) => a - b);
+    const medianPrice = sortedPrices[Math.floor(sortedPrices.length / 2)] ?? 0;
+    const priceFmt = precisionForPrice(medianPrice);
+
+    const api = createChart(el, {
+      width: el.clientWidth,
+      height: 270,
+      layout: {
+        background: { type: ColorType.Solid, color: "#0d1117" },
+        textColor: "#94A3B8",
+        fontFamily: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+        fontSize: 12,
+        attributionLogo: false,
+      },
+      grid: {
+        vertLines: { color: "rgba(255,255,255,0.04)" },
+        horzLines: { color: "rgba(255,255,255,0.06)" },
+      },
+      crosshair: {
+        mode: CrosshairMode.Normal,
+        vertLine: {
+          color: "rgba(255,255,255,0.22)",
+          labelBackgroundColor: "#1e293b",
+        },
+        horzLine: {
+          color: "rgba(255,255,255,0.22)",
+          labelBackgroundColor: "#1e293b",
+        },
+      },
+      localization: {
+        priceFormatter: (price: number) => formatPrice(price),
+      },
+      rightPriceScale: {
+        borderColor: "rgba(255,255,255,0.08)",
+        scaleMargins: { top: 0.1, bottom: 0.24 },
+      },
+      timeScale: {
+        borderColor: "rgba(255,255,255,0.08)",
+        timeVisible: true,
+        secondsVisible: chart.intervalMs < 60_000,
+        rightOffset: 2,
+        barSpacing: 9,
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: false,
+      },
+      handleScale: {
+        axisPressedMouseMove: true,
+        mouseWheel: true,
+        pinch: true,
+      },
+    });
+
+    const candleSeries = api.addSeries(CandlestickSeries, {
+      upColor: "rgba(34, 197, 94, 0.42)",
+      downColor: "rgba(239, 68, 68, 0.42)",
+      borderUpColor: "rgba(74, 222, 128, 0.72)",
+      borderDownColor: "rgba(248, 113, 113, 0.72)",
+      wickUpColor: "rgba(74, 222, 128, 0.65)",
+      wickDownColor: "rgba(248, 113, 113, 0.65)",
+      priceFormat: {
+        type: "price",
+        precision: priceFmt.precision,
+        minMove: priceFmt.minMove,
+      },
+    });
+
+    const volumeSeries = api.addSeries(HistogramSeries, {
+      priceFormat: { type: "volume" },
+      priceScaleId: "volume",
+      lastValueVisible: false,
+      priceLineVisible: false,
+    });
+    api.priceScale("volume").applyOptions({
+      scaleMargins: { top: 0.82, bottom: 0 },
+    });
+
+    candleSeries.setData(
+      candles.map((c) => ({
+        time: Math.floor(c.ts / 1000) as UTCTimestamp,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      })),
+    );
+    volumeSeries.setData(
+      candles.map((c) => ({
+        time: Math.floor(c.ts / 1000) as UTCTimestamp,
+        value: c.volumeUsd,
+        color:
+          c.close >= c.open
+            ? "rgba(34, 197, 94, 0.22)"
+            : "rgba(239, 68, 68, 0.22)",
+      })),
+    );
+
+    api.timeScale().fitContent();
+    chartApiRef.current = api;
+    candleSeriesRef.current = candleSeries;
+    setPinnedDot(null);
+    setHoveredDot(null);
+    setHoveredCandle(null);
+    setIsZoomed(false);
+
+    let rafId = 0;
+    const scheduleSync = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncOverlayRef.current();
+      });
+    };
+
+    const handleVisibleRange = () => {
+      const lr = api.timeScale().getVisibleLogicalRange();
+      if (lr && candles.length > 0) {
+        const zoomed = lr.from > 0.5 || lr.to < candles.length - 1.5;
+        setIsZoomed(zoomed);
+      }
+      scheduleSync();
+    };
+
+    const handleCrosshairMove = (param: {
+      time?: unknown;
+      point?: { x: number; y: number };
+    }) => {
+      if (!param.point || param.point.x < 0 || param.point.y < 0) {
+        setHoveredDot(null);
+        setHoveredCandle(null);
+        return;
+      }
+
+      if (typeof param.time === "number") {
+        setHoveredCandle(candleBySec.get(param.time) ?? null);
+      } else {
+        setHoveredCandle(null);
+      }
+
+      let nearest: { dot: PlottedDot; dist: number } | null = null;
+      for (const d of plottedDotsRef.current) {
+        const dist = Math.hypot(d.cx - param.point.x, d.cy - param.point.y);
+        if (dist <= 16 && (!nearest || dist < nearest.dist || (Math.abs(dist - nearest.dist) < 2 && MARKER_META[d.marker.kind].order > MARKER_META[nearest.dot.marker.kind].order))) {
+          nearest = { dot: d, dist };
+        }
+      }
+      setHoveredDot(nearest ? nearest.dot : null);
+    };
+
+    const handleClick = (param: { point?: { x: number; y: number } }) => {
+      if (!param.point) {
+        setPinnedDot(null);
+        return;
+      }
+      let nearest: { dot: PlottedDot; dist: number } | null = null;
+      for (const d of plottedDotsRef.current) {
+        const dist = Math.hypot(d.cx - param.point.x, d.cy - param.point.y);
+        if (dist <= 18 && (!nearest || dist < nearest.dist)) {
+          nearest = { dot: d, dist };
+        }
+      }
+      if (nearest) {
+        setPinnedDot((prev) =>
+          prev && prev.marker === nearest!.dot.marker ? null : nearest!.dot,
+        );
+      } else {
+        setPinnedDot(null);
+      }
+    };
+
+    api.timeScale().subscribeVisibleLogicalRangeChange(handleVisibleRange);
+    api.subscribeCrosshairMove(handleCrosshairMove);
+    api.subscribeClick(handleClick);
+
+    const resizeObserver = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width;
+      if (width && width > 0) {
+        api.applyOptions({ width: Math.floor(width) });
+        scheduleSync();
+      }
+    });
+    resizeObserver.observe(el);
+
+    scheduleSync();
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      resizeObserver.disconnect();
+      api.timeScale().unsubscribeVisibleLogicalRangeChange(handleVisibleRange);
+      api.unsubscribeCrosshairMove(handleCrosshairMove);
+      api.unsubscribeClick(handleClick);
+      api.remove();
+      chartApiRef.current = null;
+      candleSeriesRef.current = null;
+    };
+  }, [candles, candleBySec, chart.intervalMs]);
+
+  useEffect(() => {
+    syncOverlay();
+  }, [syncOverlay]);
+
+  function toggleKind(kind: BuyMarkerKind) {
+    setVisibleKinds((prev) => ({ ...prev, [kind]: !prev[kind] }));
+    setPinnedDot(null);
+    setHoveredDot(null);
   }
 
-  const hasCandles = layout.plottedCandles.length > 0;
-  const hasMarkers = layout.plottedMarkers.length > 0;
+  function showAllKinds() {
+    setVisibleKinds({
+      recycled: true,
+      new: true,
+      experienced: true,
+      unclassified: true,
+    });
+  }
+
+  function resetZoom() {
+    chartApiRef.current?.timeScale().fitContent();
+    setPinnedDot(null);
+  }
+
+  const anyFilteredOut = LEGEND_ORDER.some((k) => !visibleKinds[k]);
+  const activeDot = pinnedDot ?? hoveredDot;
+  const timeSpanMs = Math.max(60_000, chart.windowEndMs - chart.windowStartMs);
 
   return (
     <div className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1117] p-4">
-      {/* Header: granularity & live hover readout */}
+      {/* Top inspector / controls bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-slate-300">
-          {hasCandles
-            ? `${chart.granularityLabel} pool candles · ${layout.plottedMarkers.length} buy${
-                layout.plottedMarkers.length === 1 ? "" : "s"
-              }`
-            : `Buy trades (${layout.plottedMarkers.length})`}
-        </span>
+        <div className="min-w-0 flex-1">
+          {activeDot ? (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-semibold ${
+                  MARKER_META[activeDot.marker.kind].badgeClass
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    MARKER_META[activeDot.marker.kind].dotClass
+                  }`}
+                />
+                {MARKER_META[activeDot.marker.kind].label}
+              </span>
+              <span className="font-mono font-semibold text-white">
+                {formatUsdCompact(activeDot.marker.volumeUsd)} @{" "}
+                {formatPrice(activeDot.marker.priceUsd)}
+              </span>
+              <span className="font-mono text-slate-300">
+                {activeDot.marker.wallet
+                  ? shortAddress(activeDot.marker.wallet, 4)
+                  : "Unknown"}{" "}
+                · {formatAxisTime(activeDot.marker.ts, timeSpanMs)}
+              </span>
+              {activeDot.offScale && (
+                <span className="rounded bg-amberish/15 px-1.5 py-0.5 text-xs font-semibold text-amberish">
+                  Off-scale ({activeDot.offScale === "high" ? "above" : "below"} candles)
+                </span>
+              )}
+            </div>
+          ) : hoveredCandle ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs text-slate-300">
+              <span>{formatAxisTime(hoveredCandle.ts, timeSpanMs)}</span>
+              <span>O {formatPrice(hoveredCandle.open)}</span>
+              <span>H {formatPrice(hoveredCandle.high)}</span>
+              <span>L {formatPrice(hoveredCandle.low)}</span>
+              <span>C {formatPrice(hoveredCandle.close)}</span>
+              {hoveredCandle.volumeUsd > 0 && (
+                <span className="text-slate-400">
+                  Vol {formatUsdCompact(hoveredCandle.volumeUsd)}
+                </span>
+              )}
+            </div>
+          ) : (
+            <span className="text-xs text-slate-300">
+              {candles.length > 0
+                ? `${chart.granularityLabel} pool candles · ${filteredMarkers.length} of ${chart.markers.length} buys · Drag to pan, pinch/scroll to zoom`
+                : `Buy trades (${filteredMarkers.length})`}
+            </span>
+          )}
+        </div>
 
-        {hoverInfo?.type === "marker" ? (
-          <span className="font-mono text-xs text-slate-200">
-            <span className={MARKER_META[hoverInfo.marker.kind].textClass}>
-              {MARKER_META[hoverInfo.marker.kind].label}
-            </span>{" "}
-            · {formatUsdCompact(hoverInfo.marker.volumeUsd)} @{" "}
-            {formatPrice(hoverInfo.marker.priceUsd)} ·{" "}
-            {hoverInfo.marker.wallet ? shortAddress(hoverInfo.marker.wallet, 4) : "Unknown"} ·{" "}
-            {formatAxisTime(hoverInfo.marker.ts, layout.safeTimeSpan)}
-          </span>
-        ) : hoverInfo?.type === "candle" ? (
-          <span className="font-mono text-xs text-slate-300">
-            {formatAxisTime(hoverInfo.candle.ts, layout.safeTimeSpan)} · O{" "}
-            {formatPrice(hoverInfo.candle.open)} H {formatPrice(hoverInfo.candle.high)} L{" "}
-            {formatPrice(hoverInfo.candle.low)} C {formatPrice(hoverInfo.candle.close)}
-          </span>
-        ) : (
-          <span className="text-xs text-slate-400">Hover chart to inspect buys</span>
+        {(isZoomed || pinnedDot) && (
+          <button
+            type="button"
+            onClick={resetZoom}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:bg-white/10"
+          >
+            <RotateCcw size={12} />
+            Reset
+          </button>
         )}
       </div>
 
-      {!hasCandles && !hasMarkers ? (
-        <p className="py-8 text-center text-xs text-slate-400">
-          No pool candles or priced buy trades available for this window.
-        </p>
-      ) : (
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-stretch gap-x-2 gap-y-2">
-          <div className="relative overflow-hidden rounded-xl border border-white/8 bg-[#161b22]/70">
+      {/* Interactive Lightweight Charts + synced buy marker overlay */}
+      {candles.length > 0 ? (
+        <div className="relative overflow-hidden rounded-xl border border-white/8 bg-[#0d1117]">
+          <div ref={containerRef} className="w-full" style={{ height: 270 }} />
+
+          {paneSize.width > 0 && paneSize.height > 0 && (
             <svg
-              viewBox={`0 0 ${SVG_W} ${SVG_H}`}
-              className="block h-auto w-full touch-none select-none"
-              onPointerMove={handlePointerMove}
-              onPointerLeave={() => setHoverInfo(null)}
-              role="img"
-              aria-label="Pool price candlesticks with classified buy trade markers"
+              width={paneSize.width}
+              height={paneSize.height}
+              viewBox={`0 0 ${paneSize.width} ${paneSize.height}`}
+              className="pointer-events-none absolute top-0 left-0 z-10 overflow-hidden"
+              aria-hidden
             >
-              {/* Horizontal gridlines */}
-              {[PAD_T, PAD_T + PLOT_H / 2, PAD_T + PLOT_H].map((y, idx) => (
-                <line
-                  key={idx}
-                  x1={PAD_L}
-                  x2={SVG_W - PAD_R}
-                  y1={y}
-                  y2={y}
-                  stroke="rgba(255,255,255,0.07)"
-                  strokeDasharray="3 4"
-                  strokeWidth={1}
-                />
-              ))}
+              {plottedDots.map((d) => {
+                const meta = MARKER_META[d.marker.kind];
+                const isActive =
+                  activeDot !== null && activeDot.marker === d.marker;
+                const radius = isActive ? d.r + 2.5 : d.r;
 
-              {/* Hover vertical crosshair */}
-              {hoverInfo && (
-                <line
-                  x1={hoverInfo.x}
-                  x2={hoverInfo.x}
-                  y1={PAD_T}
-                  y2={PAD_T + PLOT_H}
-                  stroke="rgba(255,255,255,0.18)"
-                  strokeDasharray="2 3"
-                  strokeWidth={1}
-                />
-              )}
-
-              {/* Pool OHLCV candles */}
-              {layout.plottedCandles.map((c, idx) => (
-                <g key={`${c.candle.ts}-${idx}`}>
-                  <line
-                    x1={c.cx}
-                    x2={c.cx}
-                    y1={c.yHigh}
-                    y2={c.yLow}
-                    stroke={c.bull ? "rgba(74, 222, 128, 0.55)" : "rgba(248, 113, 113, 0.55)"}
-                    strokeWidth={1.2}
-                  />
-                  <rect
-                    x={c.x}
-                    y={c.bodyTop}
-                    width={c.w}
-                    height={c.bodyHeight}
-                    rx={1}
-                    fill={c.bull ? "rgba(34, 197, 94, 0.34)" : "rgba(239, 68, 68, 0.34)"}
-                    stroke={c.bull ? "rgba(74, 222, 128, 0.65)" : "rgba(248, 113, 113, 0.65)"}
-                    strokeWidth={0.8}
-                  />
-                </g>
-              ))}
-
-              {/* Buy trade dots */}
-              {layout.plottedMarkers.map((item, idx) => {
-                const meta = MARKER_META[item.marker.kind];
-                const isHovered =
-                  hoverInfo?.type === "marker" && hoverInfo.marker === item.marker;
-                const baseR = item.marker.kind === "unclassified" ? 2.75 : 3.5;
                 return (
-                  <circle
-                    key={`${item.marker.ts}-${item.marker.wallet}-${idx}`}
-                    cx={item.cx}
-                    cy={item.cy}
-                    r={isHovered ? 5.5 : baseR}
-                    fill={meta.fill}
-                    fillOpacity={item.marker.kind === "unclassified" ? 0.78 : 0.95}
-                    stroke="#0d1117"
-                    strokeWidth={isHovered ? 1.5 : 1}
-                  />
+                  <g key={`${d.marker.ts}-${d.marker.wallet}-${d.id}`}>
+                    {d.offScale && (
+                      <circle
+                        cx={d.cx}
+                        cy={d.cy}
+                        r={radius + 3}
+                        fill="none"
+                        stroke={meta.fill}
+                        strokeOpacity={0.7}
+                        strokeWidth={1.25}
+                        strokeDasharray="2 2"
+                      />
+                    )}
+                    <circle
+                      cx={d.cx}
+                      cy={d.cy}
+                      r={radius}
+                      fill={meta.fill}
+                      fillOpacity={d.marker.kind === "unclassified" ? 0.8 : 0.96}
+                      stroke="#0d1117"
+                      strokeWidth={isActive ? 2 : 1.25}
+                    />
+                  </g>
                 );
               })}
             </svg>
-          </div>
-
-          {/* Y-axis price labels */}
-          <div className="flex flex-col justify-between py-1 font-mono text-xs tabular-nums text-slate-400">
-            <span>{formatPrice(layout.maxPrice)}</span>
-            <span>{formatPrice(layout.midPrice)}</span>
-            <span>{formatPrice(layout.minPrice)}</span>
-          </div>
-
-          {/* X-axis timestamps aligned directly below plot */}
-          <div className="flex items-center justify-between font-mono text-xs tabular-nums text-slate-400">
-            <span>{formatAxisTime(layout.effectiveStart, layout.safeTimeSpan)}</span>
-            <span>
-              {formatAxisTime(
-                layout.effectiveStart + layout.safeTimeSpan / 2,
-                layout.safeTimeSpan,
-              )}
-            </span>
-            <span>
-              {formatAxisTime(layout.effectiveStart + layout.safeTimeSpan, layout.safeTimeSpan)}
-            </span>
-          </div>
-
-          {!hasCandles && (
-            <p className="col-span-2 text-xs text-slate-400">
-              Pool OHLCV candles were unavailable for this window; showing priced buy trades only.
-            </p>
           )}
         </div>
+      ) : (
+        <p className="rounded-xl border border-white/8 bg-[#161b22]/60 px-4 py-8 text-center text-xs text-slate-400">
+          Pool OHLCV candles were unavailable for this window.
+        </p>
       )}
 
-      {/* Legend */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1">
-        {(["recycled", "new", "experienced", "unclassified"] as BuyMarkerKind[]).map((kind) => {
+      {/* Interactive Legend: click any category to show/hide dots */}
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        {LEGEND_ORDER.map((kind) => {
           const meta = MARKER_META[kind];
+          const active = visibleKinds[kind];
+          const count = stats.counts[kind];
+          const usd = stats.volumeUsd[kind];
           return (
-            <span key={kind} className="inline-flex items-center gap-1.5 text-xs text-slate-300">
-              <span className={`h-2.5 w-2.5 rounded-full ${meta.dotClass}`} />
-              <span>{meta.label}</span>
+            <button
+              key={kind}
+              type="button"
+              onClick={() => toggleKind(kind)}
+              aria-pressed={active}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                active
+                  ? "border-white/15 bg-white/5 text-slate-200 hover:bg-white/10"
+                  : "border-white/5 bg-transparent text-slate-500 opacity-60 hover:opacity-85"
+              }`}
+              title={`Toggle ${meta.label} buy markers`}
+            >
+              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${meta.dotClass}`} />
+              <span className="font-medium">{meta.label}</span>
               <span className="font-mono tabular-nums text-slate-400">
-                ({layout.counts[kind]})
+                {count}
+                {usd > 0 ? ` · ${formatUsdCompact(usd)}` : ""}
               </span>
-            </span>
+            </button>
           );
         })}
 
+        {anyFilteredOut && (
+          <button
+            type="button"
+            onClick={showAllKinds}
+            className="rounded-full border border-white/10 px-2.5 py-1 text-xs font-semibold text-slate-300 hover:bg-white/5"
+          >
+            Show all
+          </button>
+        )}
+
+        {offScaleCount > 0 && (
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-xs text-slate-300"
+            title="Buys executed outside the primary pool candle range are pinned at the top/bottom edge with dashed rings so candles stay readable"
+          >
+            <span className="h-2.5 w-2.5 rounded-full border border-dashed border-slate-300" />
+            {offScaleCount} off-scale
+          </span>
+        )}
+
         {chart.dominantWalletFlag && chart.topBuyerSharePct !== null && (
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-amberish/30 bg-amberish/10 px-2.5 py-0.5 text-xs font-semibold text-amberish">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amberish/30 bg-amberish/10 px-2.5 py-1 text-xs font-semibold text-amberish">
             <span className="h-1.5 w-1.5 rounded-full bg-amberish" />
             One wallet is {formatSharePct(chart.topBuyerSharePct)} of buy volume
           </span>
