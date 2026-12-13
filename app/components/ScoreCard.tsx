@@ -16,14 +16,17 @@ import type { ScoreResponse } from "./api-types";
 import type { Band, Confidence, MomentumLabel } from "@/lib/score";
 import { BAND_COPY, FLOW_CAP_SCORE, SINGLE_WALLET_SHARE_PCT, SMART_MONEY_MIN_TOKENS, THIN_CAP_SCORE, flowTension, slippagePctForSell } from "@/lib/score";
 import {
+  formatEstablishedBadge,
   formatPct,
   formatPrice,
   formatSharePct,
   formatUsdCompact,
   formatWindow,
+  isEstablishedToken,
   shortAddress,
 } from "@/lib/format";
 import { BAND_STYLE, BandBadge, FadingBadge, FlippingBadge, MetricBar, NetFlowPill, TrendPill } from "./ui";
+import { BreakEvenWallBar } from "./BreakEvenWallBar";
 
 const CONFIDENCE_STYLE: Record<Confidence, { label: string; className: string }> = {
   high: { label: "High confidence", className: "border-lime-400/30 bg-lime-400/10 text-lime-300" },
@@ -49,10 +52,12 @@ function ScoreRing({
   score,
   band,
   range,
+  neutral = false,
 }: {
   score: number | null;
   band: Band;
   range: [number, number] | null;
+  neutral?: boolean;
 }) {
   const size = 184;
   const stroke = 11;
@@ -79,7 +84,7 @@ function ScoreRing({
           cy={size / 2}
           r={radius}
           fill="none"
-          stroke={BAND_STYLE[band].arc}
+          stroke={neutral ? BAND_STYLE.unknown.arc : BAND_STYLE[band].arc}
           strokeWidth={stroke}
           strokeLinecap="round"
           strokeDasharray={circumference}
@@ -371,7 +376,15 @@ function PeopleCheckPanel({ data }: { data: ScoreResponse }) {
               <p className={`mt-2 text-2xl font-bold leading-tight ${underwaterColor}`}>
                 {formatSharePct(p.underwaterHoldersPct)} of holders underwater
               </p>
-              <p className="mt-1 text-xs font-medium text-slate-300">
+              <BreakEvenWallBar
+                currentPriceUsd={data.token.priceUsd}
+                breakEvenWallUsd={p.breakEvenWallUsd}
+                windowMinPriceUsd={p.windowMinPriceUsd}
+                windowMaxPriceUsd={p.windowMaxPriceUsd}
+                underwaterHoldersPct={p.underwaterHoldersPct}
+                lowCoverage={lowUnderwaterCoverage}
+              />
+              <p className="mt-2 text-xs font-medium text-slate-300">
                 Only counts wallets that bought inside this {formatWindow(data.score.metrics.windowHours)} window.
               </p>
               <p className="mt-1 text-sm leading-relaxed text-muted">
@@ -713,6 +726,15 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
   const shareUrl = `${origin}/?token=${token.address}`;
   const blinkUrl = `${origin}/api/actions/fresh-money?token=${token.address}`;
   const change = token.change24hPct ?? null;
+  const referenceMs = Date.parse(data.computedAt) || Date.now();
+  const establishedBadge = formatEstablishedBadge(token.oldestPoolCreatedAt, referenceMs);
+  const established = isEstablishedToken(token.oldestPoolCreatedAt, referenceMs);
+  const rawBandLabel = score.bandLabel ?? band.label;
+  const establishedExistingHolders =
+    established && score.band === "recycled" && rawBandLabel === "Mostly recycled";
+  const displayBandLabel = establishedExistingHolders
+    ? "Mostly existing holders"
+    : rawBandLabel;
 
   return (
     <article className="overflow-hidden rounded-3xl border border-ink-700 bg-ink-850/80 shadow-card backdrop-blur">
@@ -733,11 +755,16 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
             </div>
           )}
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg font-semibold leading-tight">{token.symbol}</h2>
               <span className="rounded-md bg-white/5 px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted">
                 Solana
               </span>
+              {establishedBadge && (
+                <span className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                  {establishedBadge}
+                </span>
+              )}
             </div>
             <p className="mt-0.5 text-xs text-muted">
               {token.name} · {shortAddress(token.address, 4)}
@@ -763,13 +790,18 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
             score={score.score}
             band={score.band}
             range={score.confidence !== "high" ? score.scoreRange : null}
+            neutral={establishedExistingHolders}
           />
 
           <div className="min-w-0 flex-1">
             <p className="text-[10px] uppercase tracking-[0.26em] text-muted">Fresh Money Score</p>
 
             <div className="mt-2 flex flex-wrap items-center gap-2.5">
-              <BandBadge band={score.band} label={score.bandLabel ?? band.label} />
+              <BandBadge
+                band={score.band}
+                label={displayBandLabel}
+                neutral={establishedExistingHolders}
+              />
               {score.flowCapped && <FadingBadge label="Fading" />}
               {flippingFast && score.people !== null && score.people.medianHoldMinutes !== null && (
                 <FlippingBadge label={`Flipping fast · ${formatHold(score.people.medianHoldMinutes)}`} />
@@ -790,6 +822,12 @@ export function ScoreCard({ data, origin }: { data: ScoreResponse; origin: strin
               )}
 
             <p className="mt-4 text-[15px] leading-relaxed text-slate-200">{score.story}</p>
+            {establishedExistingHolders && (
+              <p className="mt-2 text-xs leading-relaxed text-slate-300">
+                Established token: most volume comes from existing holders, which is normal. Low
+                new-wallet share isn&apos;t a warning here.
+              </p>
+            )}
             {score.flowCapped ? (
               <p className="mt-2 text-xs font-semibold leading-relaxed text-amber-400">
                 Capped at {FLOW_CAP_SCORE} — net outflow

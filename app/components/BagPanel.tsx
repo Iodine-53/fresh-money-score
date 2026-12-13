@@ -5,7 +5,7 @@ import { useWallet } from "@solana/wallet-adapter-react";
 import { ArrowRight, Wallet } from "lucide-react";
 import type { BagResponse, ScoreResponse } from "./api-types";
 import { BAND_COPY } from "@/lib/score";
-import { formatPct, formatSharePct, formatUsdCompact, shortAddress } from "@/lib/format";
+import { formatPct, formatSharePct, formatUsdCompact, isEstablishedToken, shortAddress } from "@/lib/format";
 import { BAND_STYLE, BandBadge, Skeleton, Spinner } from "./ui";
 
 /** A real, small Solana wallet (≈$1.7k, mostly memecoins) so the demo works without a browser wallet. */
@@ -66,6 +66,13 @@ export function BagPanel({ onOpenToken }: { onOpenToken: (address: string) => vo
   const topScore = top && isScored(top.score) ? top.score : null;
   const topError = top && top.score && !isScored(top.score) ? (top.score as { error: string }).error : null;
   const band = topScore ? BAND_COPY[topScore.score.band] : null;
+  const topRawBandLabel = topScore && band ? (topScore.score.bandLabel ?? band.label) : null;
+  const topEstablishedExistingHolders = Boolean(
+    topScore &&
+      topRawBandLabel === "Mostly recycled" &&
+      topScore.score.band === "recycled" &&
+      isEstablishedToken(topScore.token.oldestPoolCreatedAt, Date.parse(topScore.computedAt) || Date.now()),
+  );
 
   return (
     <section
@@ -186,7 +193,9 @@ export function BagPanel({ onOpenToken }: { onOpenToken: (address: string) => vo
                   <div className="ml-auto text-right">
                     <p
                       className={`font-mono text-3xl font-semibold leading-none tabular-nums ${
-                        BAND_STYLE[topScore.score.band].text
+                        topEstablishedExistingHolders
+                          ? BAND_STYLE.unknown.text
+                          : BAND_STYLE[topScore.score.band].text
                       }`}
                     >
                       {topScore.score.score ?? "–"}
@@ -199,7 +208,15 @@ export function BagPanel({ onOpenToken }: { onOpenToken: (address: string) => vo
               {topScore && band && (
                 <>
                   <div className="mt-3">
-                    <BandBadge band={topScore.score.band} label={topScore.score.bandLabel ?? band.label} />
+                    <BandBadge
+                      band={topScore.score.band}
+                      label={
+                        topEstablishedExistingHolders
+                          ? "Mostly existing holders"
+                          : (topScore.score.bandLabel ?? band.label)
+                      }
+                      neutral={topEstablishedExistingHolders}
+                    />
                   </div>
 
                   <dl className="mt-3 grid grid-cols-3 gap-2 border-t border-white/8 pt-3 text-center">

@@ -342,7 +342,10 @@ function HowItWorks() {
         Heuristic, not financial advice. Live uses the 300 most recent trades of at least $100 per
         token plus the 7-day holders chart — no wallet, no signing, read-only. Pick 30m, 1h or 24h
         to read that window instead; holder growth always uses 7 days, and for a hot token the card
-        shows the window actually covered, which can be shorter than the range picked.
+        shows the window actually covered, which can be shorter than the range picked. Tokens whose
+        oldest liquidity pool is over 90 days old carry an &ldquo;Established&rdquo; badge — most of
+        their volume comes from existing holders, so low new-wallet share reads as &ldquo;Mostly
+        existing holders&rdquo; in neutral grey rather than a warning.
       </p>
     </section>
   );

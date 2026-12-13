@@ -5,10 +5,12 @@ import {
   checkWalletActivity,
   getCoinMarket,
   getHoldersChart,
+  getOldestPoolCreatedAt,
   getTokenInfo,
   getTopHolders,
   getTrades,
   getTradesRange,
+  olderIsoTimestamp,
   type TokenInfo,
   type TradeRow,
 } from "./coingecko";
@@ -61,7 +63,7 @@ export async function scoreToken(address: string, range: RangeKey = "live"): Pro
   const contextRange: Exclude<RangeKey, "live"> | null =
     range === "live" || range === "30m" ? "1h" : range === "1h" ? "24h" : null;
 
-  const [trades, holders, top, market, contextTrades] = await Promise.all([
+  const [trades, holders, top, market, contextTrades, oldestPoolFromPools] = await Promise.all([
     range === "live"
       ? getTrades(address)
       : getTradesRange(address, Date.now() - RANGE_MS[range], Date.now()),
@@ -73,7 +75,10 @@ export async function scoreToken(address: string, range: RangeKey = "live"): Pro
           () => [] as TradeRow[],
         )
       : Promise.resolve([] as TradeRow[]),
+    getOldestPoolCreatedAt(address),
   ]);
+
+  token.oldestPoolCreatedAt = olderIsoTimestamp(token.oldestPoolCreatedAt, oldestPoolFromPools);
 
   if (market) {
     token.change24hPct = market.change24hPct;

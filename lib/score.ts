@@ -243,6 +243,10 @@ export interface PeopleCheck {
   holdersBuyVolumeSharePct: number | null;
   /** Volume-weighted average buy price of the underwater holders — the price the token must reach for them to break even. Null when nobody is underwater. */
   breakEvenWallUsd: number | null;
+  /** Lowest executed token price observed across trades in this window. Null when no trade prices are available. */
+  windowMinPriceUsd: number | null;
+  /** Highest executed token price observed across trades in this window. Null when no trade prices are available. */
+  windowMaxPriceUsd: number | null;
   /** Median loss of the underwater holders, as a % of their average entry price. Null when nobody is underwater. The underwater % alone is binary — 96% underwater with a 5% median loss is mild, with a 40% median loss it is not — so the card shows the depth, not just the count. */
   medianUnderwaterLossPct: number | null;
   /** Median minutes from a wallet's first buy to its first sell after it. Null when fewer than 3 wallets sold after buying. */
@@ -557,14 +561,21 @@ export function analyzePeople(
     return agg;
   };
 
+  let windowMinPriceUsd: number | null = null;
+  let windowMaxPriceUsd: number | null = null;
+
   for (const t of sorted) {
+    const price = tradePrice(t);
+    if (price !== null && price > 0) {
+      if (windowMinPriceUsd === null || price < windowMinPriceUsd) windowMinPriceUsd = price;
+      if (windowMaxPriceUsd === null || price > windowMaxPriceUsd) windowMaxPriceUsd = price;
+    }
     if (!t.wallet) continue;
     const agg = aggFor(t.wallet);
     if (t.kind === "buy") {
       agg.buyVolume += t.volumeUsd;
       agg.buyAmount += t.tokenAmount;
       if (agg.firstBuyTs === null) agg.firstBuyTs = t.ts;
-      const price = tradePrice(t);
       if (price !== null && t.tokenAmount > 0) {
         agg.costSum += price * t.tokenAmount;
         agg.costAmountSum += t.tokenAmount;
@@ -676,6 +687,8 @@ export function analyzePeople(
     holdersBuyVolumeSharePct:
       totalBuyVolumeUsd > 0 ? (holdersBuyVolume / totalBuyVolumeUsd) * 100 : null,
     breakEvenWallUsd,
+    windowMinPriceUsd,
+    windowMaxPriceUsd,
     medianUnderwaterLossPct,
     medianHoldMinutes,
     sellersPct,

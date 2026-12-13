@@ -53,3 +53,36 @@ export function shortAddress(address: string, size = 4): string {
   if (address.length <= size * 2 + 2) return address;
   return `${address.slice(0, size)}…${address.slice(-size)}`;
 }
+
+export const ESTABLISHED_MIN_DAYS = 90;
+
+export function tokenAgeDays(
+  oldestPoolCreatedAt: string | null | undefined,
+  referenceMs = Date.now(),
+): number | null {
+  if (!oldestPoolCreatedAt) return null;
+  const createdMs = Date.parse(oldestPoolCreatedAt);
+  if (!Number.isFinite(createdMs) || createdMs <= 0) return null;
+  const days = (referenceMs - createdMs) / 86_400_000;
+  return days >= 0 ? days : null;
+}
+
+export function isEstablishedToken(
+  oldestPoolCreatedAt: string | null | undefined,
+  referenceMs = Date.now(),
+): boolean {
+  const days = tokenAgeDays(oldestPoolCreatedAt, referenceMs);
+  return days !== null && days > ESTABLISHED_MIN_DAYS;
+}
+
+export function formatEstablishedBadge(
+  oldestPoolCreatedAt: string | null | undefined,
+  referenceMs = Date.now(),
+): string | null {
+  const days = tokenAgeDays(oldestPoolCreatedAt, referenceMs);
+  if (days === null || days <= ESTABLISHED_MIN_DAYS) return null;
+  const months = Math.max(3, Math.floor(days / 30.4375));
+  const ageText = months < 24 ? `${months} mo old` : `${Math.floor(months / 12)} yr old`;
+  return `Established · ${ageText}`;
+}
+

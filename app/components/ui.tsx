@@ -10,8 +10,16 @@ export const BAND_STYLE: Record<Band, { text: string; bg: string; border: string
   unknown: { text: "text-slate-400", bg: "bg-white/5", border: "border-white/10", dot: "bg-slate-400", arc: "#64748B" },
 };
 
-export function BandBadge({ band, label }: { band: Band; label: string }) {
-  const style = BAND_STYLE[band];
+export function BandBadge({
+  band,
+  label,
+  neutral = false,
+}: {
+  band: Band;
+  label: string;
+  neutral?: boolean;
+}) {
+  const style = neutral ? BAND_STYLE.unknown : BAND_STYLE[band];
   return (
     <span
       className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${style.bg} ${style.border} ${style.text}`}

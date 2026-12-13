@@ -76,6 +76,8 @@ export interface TokenInfo {
   totalSupply: number | null;
   /** Total reserves across the token's pools, in USD — the depth a seller sells into. Null when CoinGecko does not report it. */
   liquidityUsd: number | null;
+  /** ISO timestamp of the token's oldest known liquidity pool (`pool_created_at`). Null when unavailable. */
+  oldestPoolCreatedAt?: string | null;
 }
 
 export interface TradeRow {
@@ -152,13 +154,42 @@ function str(value: unknown): string | null {
 
 /* -------------------------------------------------------------- endpoints */
 
+export function earliestPoolCreatedAt(
+  pools: Array<{ attributes?: Record<string, unknown> }> | undefined,
+  nowMs = Date.now(),
+): string | null {
+  if (!pools || pools.length === 0) return null;
+  let oldestMs: number | null = null;
+  for (const pool of pools) {
+    const raw = pool?.attributes?.pool_created_at;
+    if (typeof raw !== "string" || !raw) continue;
+    const ts = Date.parse(raw);
+    if (!Number.isFinite(ts) || ts <= 0 || ts > nowMs + 60_000) continue;
+    if (oldestMs === null || ts < oldestMs) oldestMs = ts;
+  }
+  return oldestMs === null ? null : new Date(oldestMs).toISOString();
+}
+
+export function olderIsoTimestamp(a: string | null | undefined, b: string | null | undefined): string | null {
+  const ta = a ? Date.parse(a) : NaN;
+  const tb = b ? Date.parse(b) : NaN;
+  const validA = Number.isFinite(ta);
+  const validB = Number.isFinite(tb);
+  if (validA && validB) return ta <= tb ? new Date(ta).toISOString() : new Date(tb).toISOString();
+  if (validA) return new Date(ta).toISOString();
+  if (validB) return new Date(tb).toISOString();
+  return null;
+}
+
 /** GET /onchain/networks/solana/tokens/{address} */
 export async function getTokenInfo(address: string): Promise<TokenInfo> {
   const body = await cgGet<{
     data: { attributes: Record<string, unknown> };
-  }>(`/onchain/networks/solana/tokens/${address}`, {}, 60);
+    included?: Array<{ type?: string; attributes?: Record<string, unknown> }>;
+  }>(`/onchain/networks/solana/tokens/${address}`, { include: "top_pools" }, 60);
 
   const a = body.data.attributes as Record<string, any>;
+  const includedPools = (body.included ?? []).filter((item) => item.type === "pool");
   return {
     address,
     name: String(a.name ?? "Unknown token"),
@@ -171,7 +202,25 @@ export async function getTokenInfo(address: string): Promise<TokenInfo> {
     volume24hUsd: num(a.volume_usd?.h24),
     totalSupply: num(a.normalized_total_supply ?? a.total_supply),
     liquidityUsd: num(a.total_reserve_in_usd),
+    oldestPoolCreatedAt: earliestPoolCreatedAt(includedPools),
   };
+}
+
+/**
+ * GET /onchain/networks/solana/tokens/{address}/pools?page=1
+ *
+ * Returns the earliest `pool_created_at` among up to 20 top pools for the
+ * token, or null if unavailable / the lookup fails.
+ */
+export async function getOldestPoolCreatedAt(address: string): Promise<string | null> {
+  try {
+    const body = await cgGet<{
+      data?: Array<{ attributes?: Record<string, unknown> }>;
+    }>(`/onchain/networks/solana/tokens/${address}/pools`, { page: 1 }, 300);
+    return earliestPoolCreatedAt(body.data);
+  } catch {
+    return null;
+  }
 }
 
 /** GET /onchain/networks/solana/tokens/multi/{addresses} — one call for many tokens. */export async function getTokensMulti(addresses: string[]): Promise<Map<string, TokenInfo>> {
@@ -200,6 +249,7 @@ export async function getTokenInfo(address: string): Promise<TokenInfo> {
         volume24hUsd: num(a.volume_usd?.h24),
         totalSupply: num(a.normalized_total_supply ?? a.total_supply),
         liquidityUsd: num(a.total_reserve_in_usd),
+        oldestPoolCreatedAt: null,
       });
     }
   } catch (err) {
