@@ -6,6 +6,10 @@ Paste any Solana token, or connect/paste a wallet to score what you hold. Every 
 CoinGecko Onchain data (token trades, holders chart, top holders, wallet balances). Built for the
 **Long Tail CoinGecko × Solana Hackathon — Consumer Apps track**.
 
+**Live app:** <https://fresh-money-score.vercel.app>
+
+![Fresh Money Score — BONK hero score, with the live trade window and band badges](public/assets/screenshots/score-hero.png)
+
 ---
 
 ## What it does
@@ -90,6 +94,14 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
 - `Data by CoinGecko` attribution in the footer.
 
 Deep links: `/?token=<mint>`, `/?bag=<wallet>` (opens straight onto that bag), `/?why=1` (breakdown open), `/?range=<30m|1h|24h>` (score that window).
+
+## Screenshots
+
+| "Why this score?" — the three plain metrics | Fresh Volume Momentum — every buy, coloured by wallet type | My Bag — score what you already hold |
+|---|---|---|
+| ![Why this score, expanded](public/assets/screenshots/why-this-score.png) | ![Fresh Volume Momentum candlestick chart](public/assets/screenshots/fresh-volume-momentum.png) | ![My Bag on a sample wallet](public/assets/screenshots/my-bag.png) |
+
+All screenshots are the live app at <https://fresh-money-score.vercel.app> reading real CoinGecko Onchain data.
 
 ## Quick start
 
