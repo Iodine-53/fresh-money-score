@@ -57,13 +57,14 @@ CoinGecko Onchain data (token trades, holders chart, top holders, wallet balance
   (Live and 30m read against 1h, 1h against 24h) — a green 30m inside a larger outflow reads
   as what it is.
 - **Flow cap** — when the money is leaving (net outflow) *and* the fresh buying is falling
-  (declining momentum), the score is capped at 60 — the top of "mixed" — so the headline cannot
+  (declining momentum), the score is capped at 49 — below the top of "mixed" — so the headline cannot
   read healthy while sellers are winning. This is a stated guardrail, not a calibrated weight: it
   does not pretend to know how much momentum should matter, it just bounds the headline when the
   flow is clearly against it. The card shows a red "Fading" badge next to the band badge, same
-  size, and the reason under the story ("Capped at 60 — net outflow 21% of turnover and fresh
+  size, and the reason under the story ("Capped at 49 — net outflow 21% of turnover and fresh
   volume declining 68%"). The tension line above covers the partial case, when only one signal is
   fading.
+- **Thin / single-wallet cap** — when the read rests on very few buyers, or one wallet dominates the fresh buying, the score is capped at 65, so a thin sample cannot read as a strong verdict.
 - **Score range on thin data** — when confidence is medium or low (under 100 trades, under 30
   buyers, or missing holder history) the ring shows a likely range (say 58–72) instead of one
   precise-looking number; the range narrows as the trade count grows, and stretches down to the
